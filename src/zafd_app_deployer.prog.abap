@@ -310,6 +310,7 @@ CLASS lcl_deployer DEFINITION FINAL.
              follow   TYPE abap_bool,   " follow-up (not part of the content itself)
              result   TYPE string,
              failed   TYPE abap_bool,   " the action failed (explicit, not read from RESULT)
+             step     TYPE c LENGTH 3,  " DEV, BAS, USR: step of the finding (empty: before the steps)
            END OF ty_row,
            tt_row TYPE STANDARD TABLE OF ty_row WITH EMPTY KEY.
 
@@ -330,6 +331,7 @@ CLASS lcl_deployer DEFINITION FINAL.
     DATA mt_rows    TYPE tt_row.
     DATA mv_error   TYPE string.
     DATA mv_failed  TYPE abap_bool.   " an action of the running EXECUTE( ) failed (set by FAIL( ))
+    DATA mv_step    TYPE c LENGTH 3.  " the running step (field STEP of its findings)
 
     METHODS read_input.
     METHODS step IMPORTING i_step TYPE string i_selected TYPE abap_bool.
@@ -424,6 +426,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     " detect what the step lacks, then execute it: every finding with an action, or only P_ITEM;
     " a test run says what it would do
     CHECK i_selected = abap_true.
+    mv_step = SWITCH #( i_step WHEN c_dev THEN 'DEV' WHEN c_bas THEN 'BAS' WHEN c_usr THEN 'USR' ).
     DATA(lv_missing) = missing_auth( i_step ).
     IF lv_missing IS NOT INITIAL.
       add( i_category = 'NO_AUTH' i_object = 'USER' i_name = sy-uname i_follow = abap_true
@@ -977,7 +980,7 @@ CLASS lcl_deployer IMPLEMENTATION.
 
   METHOD add.
     APPEND VALUE #( category = i_category object = i_object obj_name = i_name info = i_info
-                    action = i_action follow = i_follow ) TO mt_rows.
+                    action = i_action follow = i_follow step = mv_step ) TO mt_rows.
   ENDMETHOD.
 
 
@@ -1358,14 +1361,12 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD role_by_deployer.
-    " only a role this report created is deleted on uninstall (comment line 1; earlier
-    " versions of the tool wrote other texts)
+    " only a role this report created is deleted on uninstall (comment line 1; the earlier name of
+    " this report wrote its own mark). Roles of other origin stay (UNINST_MENU)
     SELECT SINGLE @abap_true FROM agr_texts
       WHERE agr_name = @p_role AND line = '00001'
         AND ( text = @c_role_mark
-           OR text = 'Created by ZAIK_APP_DEPLOYER (Basis step)'
-           OR text = 'Created by ZAIK_INSTALL_AND_REPAIR (Basis steps)'
-           OR text = 'Created by ZPRC_INSTALL_AND_REPAIR_KIT (Basis steps)' )
+           OR text = 'Created by ZAIK_APP_DEPLOYER (Basis step)' )
       INTO @r.
   ENDMETHOD.
 

@@ -41,6 +41,7 @@ TYPES: BEGIN OF ty_row,
          follow   TYPE abap_bool,   " follow-up (not part of the content itself)
          result   TYPE string,
          failed   TYPE abap_bool,   " the action failed (explicit, do not parse RESULT)
+         step     TYPE c LENGTH 3,  " DEV, BAS, USR: step of the finding (empty: before the steps)
        END OF ty_row.
 DATA rows TYPE STANDARD TABLE OF ty_row WITH EMPTY KEY.
 
@@ -54,6 +55,9 @@ SUBMIT zafd_app_deployer WITH p_json   = json
                          AND RETURN.
 IMPORT rows = rows FROM MEMORY ID 'ZAFD_APP_DEPLOYER'.
 ```
+
+Read results from the fields, never from the texts: `FAILED` says whether an action failed, `STEP` to which step a
+row belongs – e.g. a `NO_AUTH` row with `STEP = 'BAS'` means the step Basis was skipped for lack of authorizations.
 
 A change of this structure is a change of the contract: `IMPORT` fails with `CX_SY_IMPORT_MISMATCH_ERROR` when the
 caller's structure differs.
