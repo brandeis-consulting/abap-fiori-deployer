@@ -84,7 +84,8 @@ REPORT zafd_app_deployer.
 *&  Basis
 *&  ROLE_UPDATE   role missing or incomplete (catalog, profile, open
 *&                field with an SU24 value now, technical catalog next to
-*&                P_BCAT - removed): created / extended (PFCG
+*&                P_BCAT - removed, apps of its catalogs changed after
+*&                the menu was calculated): created / extended (PFCG
 *&                APIs) - also a role of other origin -, authorizations
 *&                from SU24 merged (no *), profile generated, recorded in
 *&                P_RLTRK
@@ -381,6 +382,7 @@ CLASS lcl_deployer DEFINITION FINAL.
                              RETURNING VALUE(rt) TYPE string_table.
     METHODS menu_catalogs RETURNING VALUE(rt) TYPE string_table.
     METHODS duplicate_nodes RETURNING VALUE(rt) TYPE string_table.
+    METHODS menu_outdated RETURNING VALUE(r) TYPE string.
     METHODS open_fields RETURNING VALUE(rt) TYPE string_table.
     METHODS role_missing_catalogs RETURNING VALUE(rt) TYPE string_table.
     METHODS app_chips RETURNING VALUE(rt) TYPE string_table.
@@ -774,6 +776,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     ENDIF.
     DATA(lt_missing) = role_missing_catalogs( ).
     DATA(lt_dupes)   = duplicate_nodes( ).
+    DATA(lv_outdated) = COND string( WHEN lv_exists = abap_true AND lt_missing IS INITIAL THEN menu_outdated( ) ).
     " SU24 proposals written after the role was generated: authorization objects in SU24 of the
     " applications, but not in the role
     DATA lt_lacks TYPE string_table.
@@ -816,7 +819,8 @@ CLASS lcl_deployer IMPLEMENTATION.
         ENDLOOP.
       ENDLOOP.
     ENDIF.
-    IF lv_exists = abap_false OR lt_missing IS NOT INITIAL OR lt_dupes IS NOT INITIAL OR lv_has_profile = abap_false
+    IF lv_exists = abap_false OR lt_missing IS NOT INITIAL OR lt_dupes IS NOT INITIAL OR lv_outdated IS NOT INITIAL
+    OR lv_has_profile = abap_false
     OR lt_lacks IS NOT INITIAL OR lt_fillable IS NOT INITIAL OR lv_pending = abap_true.
       add( i_category = 'ROLE_UPDATE' i_object = 'ACGR' i_name = p_role i_follow = abap_true
            i_info = COND string(
@@ -827,6 +831,10 @@ CLASS lcl_deployer IMPLEMENTATION.
                              |stays, the technical catalog node(s) go|
                       WHEN lt_missing IS NOT INITIAL OR lv_pending = abap_true
                         THEN |Role { p_role } lacks catalog(s) { concat_lines_of( table = lt_missing sep = `, ` ) }|
+                      WHEN lv_outdated IS NOT INITIAL
+                        THEN |Role { p_role }: apps of catalog(s) { concat_lines_of( table = content_catalogs( )
+                             sep = `, ` ) } changed { lv_outdated }, after its menu was calculated - their | &&
+                             |services are calculated again|
                       WHEN lt_lacks IS NOT INITIAL
                         THEN |Role { p_role } lacks SU24 authorization(s) { concat_lines_of( table = lt_lacks sep = `, ` ) }|
                       WHEN lt_fillable IS NOT INITIAL
@@ -1389,6 +1397,38 @@ CLASS lcl_deployer IMPLEMENTATION.
     " the catalogs the menu of P_ROLE holds: the business catalog, else the technical catalogs
     rt = COND #( WHEN use_bcat( ) = abap_true THEN VALUE #( ( CONV string( p_bcat ) ) )
                  ELSE content_catalogs( ) ).
+  ENDMETHOD.
+
+
+  METHOD menu_outdated.
+    " the menu of P_ROLE was calculated before the last change of the apps of the technical catalogs
+    " (e.g. apps added to a catalog that is already in the menu - the next part of an installation):
+    " PFCG adds their services only when the catalog node is calculated again (create_role; that
+    " moves the menu time stamp also when nothing changes). Empty = up to date
+    SELECT SINGLE change_dat, change_tim FROM agr_timeb WHERE agr_name = @p_role INTO @DATA(ls_menu).
+    IF sy-subrc <> 0 OR ls_menu-change_dat IS INITIAL.
+      RETURN.
+    ENDIF.
+    " AGR_TIMEB holds system time, the launchpad tables UTC time stamps
+    DATA lv_zone    TYPE tznzone.
+    DATA lv_menu_ts TYPE timestamp.
+    DATA lv_latest  TYPE timestamp.
+    SELECT SINGLE tzonesys FROM ttzcu INTO @lv_zone.
+    CONVERT DATE ls_menu-change_dat TIME ls_menu-change_tim INTO TIME STAMP lv_menu_ts TIME ZONE lv_zone.
+    LOOP AT content_catalogs( ) INTO DATA(lv_cat).
+      SELECT SINGLE changed_at FROM sui_tm_mm_cat WHERE id = @lv_cat INTO @DATA(lv_cat_ts).
+      SELECT MAX( changed_at ) FROM sui_tm_mm_app WHERE cat_id = @lv_cat INTO @DATA(lv_app_ts).
+      IF lv_cat_ts > lv_latest.
+        lv_latest = lv_cat_ts.
+      ENDIF.
+      IF lv_app_ts > lv_latest.
+        lv_latest = lv_app_ts.
+      ENDIF.
+      CLEAR: lv_cat_ts, lv_app_ts.
+    ENDLOOP.
+    IF lv_latest > lv_menu_ts.
+      r = |{ lv_latest TIMESTAMP = ISO } UTC|.
+    ENDIF.
   ENDMETHOD.
 
 
@@ -2058,7 +2098,10 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `extends an existing role (also one of other origin, except SAP roles): the business ` &&
                                 `catalog P_BCAT into the menu (filled first), without P_BCAT the technical catalog(s) ` &&
                                 `(as SAP does with its SAP_*_TCR_T roles) - never both: technical catalog nodes next ` &&
-                                `to P_BCAT are removed, else every app shows twice. PFCG takes the same services from ` &&
+                                `to P_BCAT are removed, else every app shows twice. Also when apps of the catalogs ` &&
+                                `changed after the menu was calculated (e.g. apps added to a catalog already in the ` &&
+                                `menu): the catalog nodes are calculated again, so PFCG adds their services. ` &&
+                                `PFCG takes the same services from ` &&
                                 `the business catalog (its references point to the technical catalog). Authorizations ` &&
                                 `from the SU24 default values merged with the existing ones (values maintained in ` &&
                                 `PFCG stay), no * added - fields without a default value stay open (ROLE_OPEN); an ` &&
