@@ -21,7 +21,9 @@ REPORT zafd_app_deployer.
 *&               service binding or job catalog. Package P_FACNAC
 *&               (Standard ABAP), recorded in request P_TRKORR.
 *&  2 Basis      PFCG role P_ROLE (created if missing with P_NEWROL) with
-*&               the technical catalog in the menu, authorizations from
+*&               the business catalog P_BCAT in the menu (without P_BCAT:
+*&               the technical catalog; never both - every app would
+*&               show twice), authorizations from
 *&               SU24, generated profile - recorded in the customizing
 *&               request P_RLTRK (roles have no package). Business
 *&               catalog P_BCAT (created if missing with P_NEWBCT) with
@@ -81,7 +83,8 @@ REPORT zafd_app_deployer.
 *&                again from the input; other objects stay
 *&  Basis
 *&  ROLE_UPDATE   role missing or incomplete (catalog, profile, open
-*&                field with an SU24 value now): created / extended (PFCG
+*&                field with an SU24 value now, technical catalog next to
+*&                P_BCAT - removed): created / extended (PFCG
 *&                APIs) - also a role of other origin -, authorizations
 *&                from SU24 merged (no *), profile generated, recorded in
 *&                P_RLTRK
@@ -100,7 +103,8 @@ REPORT zafd_app_deployer.
 *&  Uninstall
 *&  UNINST_USER   assignment of P_ROLE to P_USER removed
 *&  UNINST_ROLE   role deleted (only if this report created it)
-*&  UNINST_MENU   role of other origin: catalogs removed from its menu,
+*&  UNINST_MENU   role of other origin: catalogs (technical, P_BCAT)
+*&                removed from its menu,
 *&                authorizations merged; the role stays
 *&  UNINST_BCAT   references of the apps removed from P_BCAT
 *&  UNINST_APP    launchpad app deleted (launchpad API)
@@ -371,7 +375,12 @@ CLASS lcl_deployer DEFINITION FINAL.
     METHODS sap_role RETURNING VALUE(r) TYPE abap_bool.
     METHODS su24_diff IMPORTING is_su24 TYPE ty_su24 i_name TYPE usobhash-name i_type TYPE usobhash-type
                       RETURNING VALUE(rt) TYPE string_table.
-    METHODS menu_nodes RETURNING VALUE(rt) TYPE string_table.
+    METHODS menu_nodes IMPORTING it_catalogs TYPE string_table RETURNING VALUE(rt) TYPE string_table.
+    METHODS use_bcat RETURNING VALUE(r) TYPE abap_bool.
+    METHODS content_catalogs IMPORTING i_with_bcat TYPE abap_bool DEFAULT abap_false
+                             RETURNING VALUE(rt) TYPE string_table.
+    METHODS menu_catalogs RETURNING VALUE(rt) TYPE string_table.
+    METHODS duplicate_nodes RETURNING VALUE(rt) TYPE string_table.
     METHODS open_fields RETURNING VALUE(rt) TYPE string_table.
     METHODS role_missing_catalogs RETURNING VALUE(rt) TYPE string_table.
     METHODS app_chips RETURNING VALUE(rt) TYPE string_table.
@@ -706,7 +715,8 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD detect_basis.
-    " step Basis: role P_ROLE (technical catalogs in the menu) and business catalog P_BCAT
+    " step Basis: business catalog P_BCAT, then role P_ROLE (P_BCAT in the menu, without it the
+    " technical catalogs) - the role calculates its apps from the filled business catalog
     IF ms_content-catalogs IS INITIAL.
       add( i_category = 'CONTENT_ERROR' i_object = 'UIAC' i_name = `P_CAT`
            i_info = `Step Basis: enter the technical catalog` ).
@@ -717,11 +727,11 @@ CLASS lcl_deployer IMPLEMENTATION.
            i_info = `Step Basis: enter a role or a business catalog` ).
       RETURN.
     ENDIF.
-    IF p_role IS NOT INITIAL.
-      detect_role( ).
-    ENDIF.
     IF p_bcat IS NOT INITIAL.
       detect_bcat( ).
+    ENDIF.
+    IF p_role IS NOT INITIAL.
+      detect_role( ).
     ENDIF.
   ENDMETHOD.
 
@@ -733,8 +743,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     IF lv_exists = abap_true AND sap_role( ) = abap_true.
       add( i_category = 'ROLE_FOREIGN' i_object = 'ACGR' i_name = p_role i_follow = abap_true
            i_info = |Role { p_role } is an SAP role - not changed; copy it to the customer namespace. Catalog(s) | &&
-                    |for its menu: { concat_lines_of( table = VALUE string_table(
-                                     FOR ls_cat IN ms_content-catalogs ( ls_cat-id ) ) sep = `, ` ) }| ).
+                    |for its menu: { concat_lines_of( table = menu_catalogs( ) sep = `, ` ) }| ).
       RETURN.
     ENDIF.
     " the role takes its apps and authorizations from the technical catalogs: they have to exist; in a
@@ -764,6 +773,7 @@ CLASS lcl_deployer IMPLEMENTATION.
       RETURN.
     ENDIF.
     DATA(lt_missing) = role_missing_catalogs( ).
+    DATA(lt_dupes)   = duplicate_nodes( ).
     " SU24 proposals written after the role was generated: authorization objects in SU24 of the
     " applications, but not in the role
     DATA lt_lacks TYPE string_table.
@@ -806,11 +816,15 @@ CLASS lcl_deployer IMPLEMENTATION.
         ENDLOOP.
       ENDLOOP.
     ENDIF.
-    IF lv_exists = abap_false OR lt_missing IS NOT INITIAL OR lv_has_profile = abap_false
+    IF lv_exists = abap_false OR lt_missing IS NOT INITIAL OR lt_dupes IS NOT INITIAL OR lv_has_profile = abap_false
     OR lt_lacks IS NOT INITIAL OR lt_fillable IS NOT INITIAL OR lv_pending = abap_true.
       add( i_category = 'ROLE_UPDATE' i_object = 'ACGR' i_name = p_role i_follow = abap_true
            i_info = COND string(
                       WHEN lv_exists = abap_false THEN |Role { p_role } missing|
+                      WHEN lt_dupes IS NOT INITIAL
+                        THEN |Role { p_role } holds technical catalog(s) { concat_lines_of( table = content_catalogs( )
+                             sep = `, ` ) } next to business catalog { p_bcat } - every app shows twice; P_BCAT | &&
+                             |stays, the technical catalog node(s) go|
                       WHEN lt_missing IS NOT INITIAL OR lv_pending = abap_true
                         THEN |Role { p_role } lacks catalog(s) { concat_lines_of( table = lt_missing sep = `, ` ) }|
                       WHEN lt_lacks IS NOT INITIAL
@@ -912,12 +926,11 @@ CLASS lcl_deployer IMPLEMENTATION.
         add( i_category = 'ROLE_FOREIGN' i_object = 'ACGR' i_name = p_role i_follow = abap_true
              i_info = |Role { p_role } is an SAP role - not changed| ).
       ELSE.
-        DATA(lt_nodes) = menu_nodes( ).
+        DATA(lt_nodes) = menu_nodes( content_catalogs( abap_true ) ).
         IF lt_nodes IS NOT INITIAL.
           add( i_category = 'UNINST_MENU' i_object = 'ACGR' i_name = p_role i_follow = abap_true
                i_info = |Role { p_role } (other origin, stays): { lines( lt_nodes ) } catalog node(s) of | &&
-                        |{ concat_lines_of( table = VALUE string_table( FOR ls_c IN ms_content-catalogs ( ls_c-id ) )
-                                            sep = `, ` ) } in the menu|
+                        |{ concat_lines_of( table = content_catalogs( abap_true ) sep = `, ` ) } in the menu|
                i_action = `Remove catalogs from the menu (PFCG API)` ).
         ENDIF.
       ENDIF.
@@ -1334,13 +1347,55 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD menu_nodes.
-    " menu nodes of P_ROLE for the technical catalogs of the content
-    LOOP AT ms_content-catalogs INTO DATA(ls_cat).
-      DATA(lv_cat_pattern) = |X-SAP-UI2-CATALOGPAGE:{ ls_cat-id }%|.
-      SELECT object_id FROM agr_buffi WHERE agr_name = @p_role AND url LIKE @lv_cat_pattern
+    " menu nodes of P_ROLE for the given catalogs (URL = catalog page, parameters after ?; not a
+    " catalog whose ID only starts with the given one)
+    LOOP AT it_catalogs INTO DATA(lv_cat).
+      DATA(lv_cat_url)     = |X-SAP-UI2-CATALOGPAGE:{ lv_cat }|.
+      DATA(lv_cat_pattern) = |{ lv_cat_url }?%|.
+      SELECT object_id FROM agr_buffi
+        WHERE agr_name = @p_role AND ( url = @lv_cat_url OR url LIKE @lv_cat_pattern )
         INTO TABLE @DATA(lt_ids).
       APPEND LINES OF VALUE string_table( FOR lv_id IN lt_ids ( CONV #( lv_id ) ) ) TO rt.
     ENDLOOP.
+  ENDMETHOD.
+
+
+  METHOD use_bcat.
+    " with P_BCAT the role menu holds the business catalog only: it references the apps of the
+    " technical catalogs, and PFCG takes the same services and SU24 values from it (checked on 2023,
+    " execution-model#98). When it exists (local or cross-client) or this run creates it
+    CHECK p_bcat IS NOT INITIAL.
+    DATA(lv_page) = |X-SAP-UI2-CATALOGPAGE:{ p_bcat }|.
+    SELECT SINGLE @abap_true FROM /ui2/pb_c_pagem WHERE id = @lv_page INTO @r.
+    IF r = abap_false.
+      SELECT SINGLE @abap_true FROM /ui2/pb_c_page WHERE id = @lv_page INTO @r.
+    ENDIF.
+    IF r = abap_false.
+      r = p_newbct.
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD content_catalogs.
+    " technical catalogs of the content, optionally with the business catalog P_BCAT
+    rt = VALUE #( FOR ls_cat IN ms_content-catalogs ( ls_cat-id ) ).
+    IF i_with_bcat = abap_true AND p_bcat IS NOT INITIAL.
+      APPEND CONV string( p_bcat ) TO rt.
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD menu_catalogs.
+    " the catalogs the menu of P_ROLE holds: the business catalog, else the technical catalogs
+    rt = COND #( WHEN use_bcat( ) = abap_true THEN VALUE #( ( CONV string( p_bcat ) ) )
+                 ELSE content_catalogs( ) ).
+  ENDMETHOD.
+
+
+  METHOD duplicate_nodes.
+    " technical catalog nodes next to the business catalog: every app would show twice
+    CHECK use_bcat( ) = abap_true.
+    rt = menu_nodes( content_catalogs( ) ).
   ENDMETHOD.
 
 
@@ -1372,17 +1427,20 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD role_missing_catalogs.
-    " technical catalogs of the content that exist but are not yet in the menu of P_ROLE
-    LOOP AT ms_content-catalogs INTO DATA(ls_catalog).
-      SELECT SINGLE id FROM sui_tm_mm_cat WHERE id = @ls_catalog-id INTO @DATA(lv_id).
-      CHECK sy-subrc = 0.
-      DATA(lv_pattern) = |X-SAP-UI2-CATALOGPAGE:{ ls_catalog-id }%|.
-      SELECT SINGLE @abap_true FROM agr_buffi WHERE agr_name = @p_role AND url LIKE @lv_pattern
-        INTO @DATA(lv_in_menu).
-      IF sy-subrc <> 0.
-        APPEND ls_catalog-id TO rt.
+    " catalogs for the menu (menu_catalogs) not yet in the menu of P_ROLE: a technical catalog when
+    " it exists (else ROLE_WAITING), the business catalog also before (create_role fills it first)
+    DATA(lv_bcat) = use_bcat( ).
+    LOOP AT menu_catalogs( ) INTO DATA(lv_catalog).
+      IF lv_bcat = abap_false.
+        SELECT SINGLE @abap_true FROM sui_tm_mm_cat WHERE id = @lv_catalog INTO @DATA(lv_tech).
+        IF sy-subrc <> 0.
+          CONTINUE.
+        ENDIF.
       ENDIF.
-      CLEAR: lv_id, lv_in_menu.
+      IF menu_nodes( VALUE #( ( lv_catalog ) ) ) IS INITIAL.
+        APPEND lv_catalog TO rt.
+      ENDIF.
+      CLEAR lv_tech.
     ENDLOOP.
   ENDMETHOD.
 
@@ -1403,12 +1461,31 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA(lt_missing) = role_missing_catalogs( ).
     DATA(lv_record) = COND string( WHEN p_rltrk IS NOT INITIAL THEN |, record in { p_rltrk }|
                                    ELSE `, not recorded (no request)` ).
+    DATA(lt_dupes) = duplicate_nodes( ).
     IF i_test = abap_true.
       r = |Role { p_role }: create if missing, catalog(s) { concat_lines_of( table = lt_missing sep = `, ` ) } | &&
-          |into the menu, SU24 authorizations merged (no *), generate profile{ lv_record }|.
+          |into the menu| &&
+          COND string( WHEN lt_dupes IS NOT INITIAL
+                       THEN |, { lines( lt_dupes ) } technical catalog node(s) next to business catalog | &&
+                            |{ p_bcat } removed| ) &&
+          |, SU24 authorizations merged (no *), generate profile{ lv_record }|.
       RETURN.
     ENDIF.
     DATA lt_return TYPE bapirettab.
+
+    " with P_BCAT the role calculates its apps from the business catalog: fill a local one first
+    " (nothing to do if BCAT_UPDATE ran already) - a caller may run the findings in any order
+    IF use_bcat( ) = abap_true.
+      DATA(lv_bcat_page) = |X-SAP-UI2-CATALOGPAGE:{ p_bcat }|.
+      SELECT SINGLE @abap_true FROM /ui2/pb_c_page WHERE id = @lv_bcat_page INTO @DATA(lv_bcat_conf).
+      IF lv_bcat_conf = abap_false.
+        DATA(lv_bcat) = fill_bcat( abap_false ).
+        IF mv_failed = abap_true.
+          r = lv_bcat.
+          RETURN.
+        ENDIF.
+      ENDIF.
+    ENDIF.
 
     IF role_exists( ) = abap_false.
       IF p_newrol = abap_false.
@@ -1452,8 +1529,8 @@ CLASS lcl_deployer IMPLEMENTATION.
 
     " catalogs into the menu; for catalogs already there the apps are calculated again (an earlier
     " run may have added the catalog before the application index or SU24 existed)
-    DATA(lt_nodes) = menu_nodes( ).
-    IF lt_missing IS NOT INITIAL OR lt_nodes IS NOT INITIAL.
+    DATA(lt_nodes) = menu_nodes( menu_catalogs( ) ).
+    IF lt_missing IS NOT INITIAL OR lt_nodes IS NOT INITIAL OR lt_dupes IS NOT INITIAL.
       cl_pfcg_menu_modify=>retrieve_for_update( EXPORTING iv_role   = p_role
                                                 IMPORTING er_role   = DATA(lo_menu)
                                                           et_return = lt_return ).
@@ -1461,6 +1538,14 @@ CLASS lcl_deployer IMPLEMENTATION.
         r = fail( |ERROR: role menu not changeable{ return_errors( lt_return ) }| ).
         RETURN.
       ENDIF.
+      " technical catalog nodes next to P_BCAT go first: PFCG lists a service once per role, so the
+      " business catalog node gets the services when it is calculated afterwards
+      LOOP AT lt_dupes INTO DATA(lv_dupe).
+        lo_menu->menu_delete_node( EXPORTING iv_object_id = CONV #( lv_dupe )
+                                   IMPORTING et_return    = DATA(lt_delete) ).
+        APPEND LINES OF VALUE bapirettab( FOR ls_d IN lt_delete WHERE ( type = 'E' OR type = 'A' ) ( ls_d ) )
+          TO lt_return.
+      ENDLOOP.
       LOOP AT lt_nodes INTO DATA(lv_node).
         lo_menu->update_appl_for_group( EXPORTING iv_object_id      = CONV #( lv_node )
                                                   iv_calculate_apps = abap_true
@@ -1470,9 +1555,12 @@ CLASS lcl_deployer IMPLEMENTATION.
           TO lt_return.
       ENDLOOP.
       LOOP AT lt_missing INTO DATA(lv_catalog).
-        " menu text (required): catalog title in the logon language, else English, else the ID
-        DATA(lv_node_text) = VALUE #( ms_content-catalogs[ id = lv_catalog ]-titles[ langu = sy-langu ]-title
-                                      DEFAULT VALUE #( ms_content-catalogs[ id = lv_catalog ]-titles[ langu = 'E' ]-title
+        " menu text (required): catalog title in the logon language, else English, else the ID; the
+        " business catalog takes the title of the (first) technical catalog
+        DATA(lv_title_of) = COND string( WHEN lv_catalog = p_bcat AND ms_content-catalogs IS NOT INITIAL
+                                         THEN ms_content-catalogs[ 1 ]-id ELSE lv_catalog ).
+        DATA(lv_node_text) = VALUE #( ms_content-catalogs[ id = lv_title_of ]-titles[ langu = sy-langu ]-title
+                                      DEFAULT VALUE #( ms_content-catalogs[ id = lv_title_of ]-titles[ langu = 'E' ]-title
                                                        DEFAULT lv_catalog ) ).
         lo_menu->menu_add_application_group(
           EXPORTING iv_node_text      = CONV #( lv_node_text )
@@ -1502,18 +1590,21 @@ CLASS lcl_deployer IMPLEMENTATION.
     APPEND LINES OF lt_generate TO lt_return.
 
     DATA(lt_still_missing) = role_missing_catalogs( ).
+    DATA(lt_still_dupes)   = duplicate_nodes( ).
     SELECT SINGLE profile FROM agr_1016 WHERE agr_name = @p_role INTO @DATA(lv_profile).
     DATA(lv_has_profile) = xsdbool( sy-subrc = 0 ).
     SELECT COUNT(*) FROM agr_1251 WHERE agr_name = @p_role AND deleted = @space INTO @DATA(lv_values).
     DATA(lt_open) = open_fields( ).
-    r = COND #( WHEN lt_still_missing IS INITIAL AND lv_has_profile = abap_true
-                  THEN |Role { p_role }: catalog(s) in the menu, { lv_values } authorization value(s), | &&
+    r = COND #( WHEN lt_still_missing IS INITIAL AND lt_still_dupes IS INITIAL AND lv_has_profile = abap_true
+                  THEN |Role { p_role }: catalog(s) { concat_lines_of( table = menu_catalogs( ) sep = `, ` ) } | &&
+                       |in the menu, { lv_values } authorization value(s), | &&
                        |profile { lv_profile }{ lv_record }| &&
                        COND string( WHEN lt_open IS NOT INITIAL
                                     THEN |; open field(s) { concat_lines_of( table = lt_open sep = `, ` ) } | &&
                                          |- no authorization until maintained in PFCG| )
                 ELSE fail( |ERROR: role { p_role } incomplete (catalogs missing: | &&
-                     |{ concat_lines_of( table = lt_still_missing sep = `, ` ) }; profile: { lv_profile }; | &&
+                     |{ concat_lines_of( table = lt_still_missing sep = `, ` ) }; technical catalog node(s) next to | &&
+                     |{ p_bcat }: { lines( lt_still_dupes ) }; profile: { lv_profile }; | &&
                      |generation rc { lv_generate_rc }){ return_errors( lt_return ) }| ) ).
   ENDMETHOD.
 
@@ -1545,7 +1636,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     " menu, the authorizations are merged again (those of the catalogs become inactive), the role stays
     DATA(lv_record) = COND string( WHEN p_rltrk IS NOT INITIAL THEN |, record in { p_rltrk }|
                                    ELSE `, not recorded (no request)` ).
-    DATA(lt_nodes) = menu_nodes( ).
+    DATA(lt_nodes) = menu_nodes( content_catalogs( abap_true ) ).
     IF i_test = abap_true.
       r = |Remove { lines( lt_nodes ) } catalog node(s) from the menu of { p_role }, merge authorizations, | &&
           |generate profile - the role stays (PFCG API){ lv_record }|.
@@ -1580,7 +1671,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     COMMIT WORK.
     generate_role( IMPORTING e_rc = DATA(lv_generate_rc) et_return = DATA(lt_generate) ).
     APPEND LINES OF lt_generate TO lt_return.
-    r = COND #( WHEN menu_nodes( ) IS INITIAL AND role_exists( ) = abap_true
+    r = COND #( WHEN menu_nodes( content_catalogs( abap_true ) ) IS INITIAL AND role_exists( ) = abap_true
                   THEN |Catalog node(s) removed from the menu of { p_role }, authorizations merged | &&
                        |(generation rc { lv_generate_rc }){ lv_record }|
                 ELSE fail( |ERROR: catalog node(s) still in the menu of { p_role }{ return_errors( lt_return ) }| ) ).
@@ -1964,8 +2055,11 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `again (CL_SU2X_API, replace mode, recorded in P_TRKORR); objects that are only in SU24 stay. ` &&
                                 `Roles take the new values with their next merge (step Basis or PFCG). Reversible: SU24.`
       WHEN 'ROLE_UPDATE'   THEN `Creates the PFCG role P_ROLE (comment line marks it as created by this report) or ` &&
-                                `extends an existing role (also one of other origin, except SAP roles): technical ` &&
-                                `catalog(s) into the menu (as SAP does with its SAP_*_TCR_T roles), authorizations ` &&
+                                `extends an existing role (also one of other origin, except SAP roles): the business ` &&
+                                `catalog P_BCAT into the menu (filled first), without P_BCAT the technical catalog(s) ` &&
+                                `(as SAP does with its SAP_*_TCR_T roles) - never both: technical catalog nodes next ` &&
+                                `to P_BCAT are removed, else every app shows twice. PFCG takes the same services from ` &&
+                                `the business catalog (its references point to the technical catalog). Authorizations ` &&
                                 `from the SU24 default values merged with the existing ones (values maintained in ` &&
                                 `PFCG stay), no * added - fields without a default value stay open (ROLE_OPEN); an ` &&
                                 `open field that has an SU24 value now (SU24_UPDATE) is filled by the next merge; profile ` &&
@@ -2001,7 +2095,7 @@ CLASS lcl_deployer IMPLEMENTATION.
       WHEN 'UNINST_ROLE'   THEN `Deletes the role P_ROLE incl. its user assignments and profile ` &&
                                 `(PRGN_ACTIVITY_GROUP_DELETE), recorded in P_RLTRK if given - only a role this report ` &&
                                 `created. Reversible: step Basis creates it again.`
-      WHEN 'UNINST_MENU'   THEN `Role of other origin: removes the node(s) of the technical catalog(s) from the menu ` &&
+      WHEN 'UNINST_MENU'   THEN `Role of other origin: removes the node(s) of the technical catalog(s) and of P_BCAT from the menu ` &&
                                 `of P_ROLE (CL_PFCG_MENU_MODIFY), merges the authorizations again and generates the ` &&
                                 `profile; the role and its assignments stay. Recorded in P_RLTRK if given. ` &&
                                 `Reversible: step Basis.`
