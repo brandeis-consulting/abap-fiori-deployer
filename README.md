@@ -31,7 +31,7 @@ Chosen by check box – one per run, one after the other, or all in one run:
 | Step | What it does |
 | --- | --- |
 | 1 Developer | Technical launchpad catalog, launchpad app (target mapping and tile) and SU24 default values – in your package and workbench request |
-| 2 Basis | PFCG role with the catalog and the SU24 authorizations, generated profile; business catalog with references to the tiles |
+| 2 Basis | Business catalog with references to the tiles; PFCG role with that catalog (without one: the technical catalog) and the SU24 authorizations, generated profile |
 | 3 My user | Assigns the role to a user (default: yourself) |
 
 Existing content is never overwritten. An uninstall reverses the chosen steps.

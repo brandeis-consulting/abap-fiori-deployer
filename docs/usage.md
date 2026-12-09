@@ -13,7 +13,7 @@ technical catalog.
 | Step | What it does | Fields | Recorded in |
 | --- | --- | --- | --- |
 | 1 Developer | Technical launchpad catalog (UIAC, created if missing), launchpad app (UIAD: target mapping and tile, stable IDs) and SU24 default values (`S_START`) of the service binding or job catalog | Create catalog if missing, catalog title, semantic object, action, UI5 app ID, BSP application, tile title and subtitle, SU24 `S_START`, **package** (Standard ABAP), **workbench request** | The package and request on the screen |
-| 2 Basis | PFCG role (created if missing): technical catalog in the menu, authorizations from SU24, profile generated. Business catalog (created if missing): references to the tiles and target mappings of the technical catalog | Role, create role if missing, role description, **customizing request**, business catalog, create business catalog if missing | Role: the customizing request (roles have no package). Business catalog: customizing of this client – no package, no request, repeat in every client |
+| 2 Basis | PFCG role (created if missing): the business catalog in the menu – without one the technical catalog, never both (every app would show twice) –, authorizations from SU24, profile generated. Business catalog (created if missing): references to the tiles and target mappings of the technical catalog | Role, create role if missing, role description, **customizing request**, business catalog, create business catalog if missing | Role: the customizing request (roles have no package). Business catalog: customizing of this client – no package, no request, repeat in every client |
 | 3 My user | Assigns the role to a user (default: yourself), user comparison, clears the user's launchpad cache | User | – (user master of this client) |
 
 ## Test run
@@ -35,7 +35,9 @@ SU24 value later, the next run merges it into the role.
 
 A role the deployer did not create is extended as well: catalogs into the menu, SU24 values merged, the role
 assigned. An uninstall then removes only the catalog nodes from the menu and the assignment – the role stays
-(`UNINST_MENU`). A role the deployer created is deleted on uninstall. SAP roles (`SAP_*`, `/SAP*`) are never
+(`UNINST_MENU`). A role the deployer created is deleted on uninstall. With a business catalog the deployer never
+puts the technical catalog next to it and removes such a node it finds – the business catalog brings the same
+services and SU24 values into the role. SAP roles (`SAP_*`, `/SAP*`) are never
 changed (`ROLE_FOREIGN`): copy them first. A cross-client business catalog only gets a hint.
 
 ## Uninstall
