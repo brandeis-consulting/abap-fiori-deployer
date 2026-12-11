@@ -1534,8 +1534,11 @@ CLASS lcl_deployer IMPLEMENTATION.
                                    ELSE `, not recorded (no request)` ).
     DATA(lt_dupes) = duplicate_nodes( ).
     IF i_test = abap_true.
-      r = |Role { p_role }: create if missing, catalog(s) { concat_lines_of( table = lt_missing sep = `, ` ) } | &&
-          |into the menu| &&
+      r = |Role { p_role }: create if missing, | &&
+          COND string( WHEN lt_missing IS NOT INITIAL
+                       THEN |catalog(s) { concat_lines_of( table = lt_missing sep = `, ` ) } into the menu|
+                       ELSE |catalog(s) { concat_lines_of( table = menu_catalogs( ) sep = `, ` ) } in the menu | &&
+                            |calculated again| ) &&
           COND string( WHEN lt_dupes IS NOT INITIAL
                        THEN |, { lines( lt_dupes ) } technical catalog node(s) next to business catalog | &&
                             |{ p_bcat } removed| ) &&
