@@ -83,7 +83,8 @@ REPORT zafd_app_deployer.
 *&                again from the input; other objects stay
 *&  Basis
 *&  ROLE_UPDATE   role missing or incomplete (catalog, profile, open
-*&                field with an SU24 value now, technical catalog next to
+*&                field with an SU24 value now, SU24 object or value of
+*&                the input not covered by the role, technical catalog next to
 *&                P_BCAT - removed, apps of its catalogs changed after
 *&                the menu was calculated): created / extended (PFCG
 *&                APIs) - also a role of other origin -, authorizations
@@ -384,6 +385,7 @@ CLASS lcl_deployer DEFINITION FINAL.
     METHODS duplicate_nodes RETURNING VALUE(rt) TYPE string_table.
     METHODS menu_outdated RETURNING VALUE(r) TYPE string.
     METHODS open_fields RETURNING VALUE(rt) TYPE string_table.
+    METHODS role_lacks RETURNING VALUE(rt) TYPE string_table.
     METHODS role_missing_catalogs RETURNING VALUE(rt) TYPE string_table.
     METHODS app_chips RETURNING VALUE(rt) TYPE string_table.
     METHODS user RETURNING VALUE(r) TYPE xubname.
@@ -777,29 +779,9 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA(lt_missing) = role_missing_catalogs( ).
     DATA(lt_dupes)   = duplicate_nodes( ).
     DATA(lv_outdated) = COND string( WHEN lv_exists = abap_true AND lt_missing IS INITIAL THEN menu_outdated( ) ).
-    " SU24 proposals written after the role was generated: authorization objects in SU24 of the
-    " applications, but not in the role
-    DATA lt_lacks TYPE string_table.
-    IF lv_exists = abap_true.
-      LOOP AT ms_content-su24 INTO DATA(ls_su24).
-        LOOP AT ls_su24-authorizations INTO DATA(ls_auth) WHERE okflag = `Y`.
-          CHECK NOT line_exists( lt_lacks[ table_line = ls_auth-object ] ).
-          SELECT SINGLE @abap_true FROM usobhash AS h
-            INNER JOIN usobx_c AS x ON x~name = h~name AND x~type = 'HT'
-            WHERE h~pgmid = 'R3TR' AND h~object = @ls_su24-object AND h~obj_name = @ls_su24-name
-              AND x~object = @ls_auth-object
-            INTO @DATA(lv_in_su24).
-          CHECK sy-subrc = 0.
-          SELECT SINGLE @abap_true FROM agr_1251
-            WHERE agr_name = @p_role AND object = @ls_auth-object AND deleted = @space
-            INTO @DATA(lv_in_role).
-          IF sy-subrc <> 0.
-            APPEND ls_auth-object TO lt_lacks.
-          ENDIF.
-          CLEAR: lv_in_su24, lv_in_role.
-        ENDLOOP.
-      ENDLOOP.
-    ENDIF.
+    " SU24 proposals written after the role was generated: objects or field values in SU24 of the
+    " applications that the role does not cover (an upgrade adds a value to an object the role holds)
+    DATA(lt_lacks) = COND string_table( WHEN lv_exists = abap_true THEN role_lacks( ) ).
     " the profile counts only when it is generated (AGR_1016 holds the name also before)
     SELECT SINGLE @abap_true FROM agr_1016 AS a INNER JOIN usr10 AS u ON u~profn = a~profile
       WHERE a~agr_name = @p_role INTO @DATA(lv_has_profile).
@@ -836,7 +818,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                              sep = `, ` ) } changed { lv_outdated }, after its menu was calculated - their | &&
                              |services are calculated again|
                       WHEN lt_lacks IS NOT INITIAL
-                        THEN |Role { p_role } lacks SU24 authorization(s) { concat_lines_of( table = lt_lacks sep = `, ` ) }|
+                        THEN |Role { p_role } lacks SU24 authorization(s) { concat_lines_of( table = lt_lacks sep = `, ` ) } | &&
+                             |- merged from SU24|
                       WHEN lt_fillable IS NOT INITIAL
                         THEN |Role { p_role }: open field(s) { concat_lines_of( table = lt_fillable sep = `, ` ) } | &&
                              |have SU24 values now|
@@ -1455,6 +1438,54 @@ CLASS lcl_deployer IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD role_lacks.
+    " SU24 objects with check and proposal (Y) of the input, written to SU24 of the application, that
+    " P_ROLE does not hold (object) or whose SU24 field values it does not cover (object-field=value:
+    " role value *, equal, pattern or interval). Organizational levels ($...) are maintained per role
+    LOOP AT ms_content-su24 INTO DATA(ls_su24).
+      SELECT SINGLE name FROM usobhash
+        WHERE pgmid = 'R3TR' AND object = @ls_su24-object AND obj_name = @ls_su24-name
+        INTO @DATA(lv_hash).
+      CHECK sy-subrc = 0.
+      LOOP AT ls_su24-authorizations INTO DATA(ls_auth) WHERE okflag = `Y`.
+        DATA(lv_object) = CONV xuobject( ls_auth-object ).
+        SELECT SINGLE @abap_true FROM usobx_c WHERE name = @lv_hash AND type = 'HT' AND object = @lv_object
+          INTO @DATA(lv_in_su24).
+        CHECK sy-subrc = 0.
+        SELECT field, low, high FROM agr_1251
+          WHERE agr_name = @p_role AND object = @lv_object AND deleted = @space
+          INTO TABLE @DATA(lt_role).
+        IF lt_role IS INITIAL.
+          IF NOT line_exists( rt[ table_line = ls_auth-object ] ).
+            APPEND ls_auth-object TO rt.
+          ENDIF.
+          CONTINUE.
+        ENDIF.
+        SELECT field, low FROM usobt_c WHERE name = @lv_hash AND type = 'HT' AND object = @lv_object
+          INTO TABLE @DATA(lt_su24).
+        LOOP AT lt_su24 INTO DATA(ls_value) WHERE low IS NOT INITIAL.
+          CHECK ls_value-low(1) <> '$'.
+          DATA(lv_covered) = abap_false.
+          LOOP AT lt_role INTO DATA(ls_role) WHERE field = ls_value-field.
+            IF ls_role-low = '*' OR ls_role-low = ls_value-low
+            OR ( ls_role-high IS NOT INITIAL AND ls_value-low >= ls_role-low AND ls_value-low <= ls_role-high )
+            OR ( ls_role-high IS INITIAL AND ls_role-low CA '*' AND ls_value-low NA '*' AND ls_value-low CP ls_role-low ).
+              lv_covered = abap_true.
+              EXIT.
+            ENDIF.
+          ENDLOOP.
+          DATA(lv_lack) = |{ ls_auth-object }-{ ls_value-field }={ ls_value-low }|.
+          IF lv_covered = abap_false AND NOT line_exists( rt[ table_line = lv_lack ] ).
+            APPEND lv_lack TO rt.
+          ENDIF.
+        ENDLOOP.
+        CLEAR lv_in_su24.
+      ENDLOOP.
+      CLEAR lv_hash.
+    ENDLOOP.
+  ENDMETHOD.
+
+
   METHOD role_by_deployer.
     " only a role this report created is deleted on uninstall (comment line 1; the earlier name of
     " this report wrote its own mark). Roles of other origin stay (UNINST_MENU)
@@ -1508,7 +1539,10 @@ CLASS lcl_deployer IMPLEMENTATION.
           COND string( WHEN lt_dupes IS NOT INITIAL
                        THEN |, { lines( lt_dupes ) } technical catalog node(s) next to business catalog | &&
                             |{ p_bcat } removed| ) &&
-          |, SU24 authorizations merged (no *), generate profile{ lv_record }|.
+          |, SU24 authorizations merged (no *)| &&
+          COND string( WHEN role_exists( ) = abap_true AND role_lacks( ) IS NOT INITIAL
+                       THEN |, missing: { concat_lines_of( table = role_lacks( ) sep = `, ` ) }| ) &&
+          |, generate profile{ lv_record }|.
       RETURN.
     ENDIF.
     DATA lt_return TYPE bapirettab.
@@ -1635,7 +1669,9 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA(lv_has_profile) = xsdbool( sy-subrc = 0 ).
     SELECT COUNT(*) FROM agr_1251 WHERE agr_name = @p_role AND deleted = @space INTO @DATA(lv_values).
     DATA(lt_open) = open_fields( ).
+    DATA(lt_still_lacks) = role_lacks( ).
     r = COND #( WHEN lt_still_missing IS INITIAL AND lt_still_dupes IS INITIAL AND lv_has_profile = abap_true
+                 AND lt_still_lacks IS INITIAL
                   THEN |Role { p_role }: catalog(s) { concat_lines_of( table = menu_catalogs( ) sep = `, ` ) } | &&
                        |in the menu, { lv_values } authorization value(s), | &&
                        |profile { lv_profile }{ lv_record }| &&
@@ -1643,7 +1679,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                                     THEN |; open field(s) { concat_lines_of( table = lt_open sep = `, ` ) } | &&
                                          |- no authorization until maintained in PFCG| )
                 ELSE fail( |ERROR: role { p_role } incomplete (catalogs missing: | &&
-                     |{ concat_lines_of( table = lt_still_missing sep = `, ` ) }; technical catalog node(s) next to | &&
+                     |{ concat_lines_of( table = lt_still_missing sep = `, ` ) }; SU24 not covered: | &&
+                     |{ concat_lines_of( table = lt_still_lacks sep = `, ` ) }; technical catalog node(s) next to | &&
                      |{ p_bcat }: { lines( lt_still_dupes ) }; profile: { lv_profile }; | &&
                      |generation rc { lv_generate_rc }){ return_errors( lt_return ) }| ) ).
   ENDMETHOD.
@@ -2105,7 +2142,9 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `the business catalog (its references point to the technical catalog). Authorizations ` &&
                                 `from the SU24 default values merged with the existing ones (values maintained in ` &&
                                 `PFCG stay), no * added - fields without a default value stay open (ROLE_OPEN); an ` &&
-                                `open field that has an SU24 value now (SU24_UPDATE) is filled by the next merge; profile ` &&
+                                `open field that has an SU24 value now (SU24_UPDATE) is filled by the next merge, as is an ` &&
+                                `SU24 object or field value the role does not cover yet (e.g. a value added by an upgrade ` &&
+                                `to an object the role already holds) - checked again afterwards; profile ` &&
                                 `generated - PFCG APIs (PRGN_*, CL_PFCG_MENU_MODIFY). Recorded in the customizing ` &&
                                 `request P_RLTRK if given (roles have no package). Long-term: users of the role can ` &&
                                 `start the apps. Reversible: uninstall step Basis (or PFCG).`
