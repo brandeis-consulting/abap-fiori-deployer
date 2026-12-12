@@ -1,4 +1,4 @@
-REPORT zafd_app_deployer.
+REPORT zfad_app_deployer.
 *&---------------------------------------------------------------------*
 *& ABAP Fiori Deployer
 *& https://github.com/brandeis-consulting/abap-fiori-deployer
@@ -7,7 +7,7 @@ REPORT zafd_app_deployer.
 *& catalog to the launchpad of an ABAP system with SAP's own APIs: what
 *& abapGit cannot deliver, and what the role administration usually
 *& does by hand. A stand-alone tool for the development system (pull
-*& it with abapGit into a local package such as $ZAFD, or copy it into
+*& it with abapGit into a local package such as $ZFAD, or copy it into
 *& $TMP; nothing depends on it) - e.g. in a sandbox or trial system
 *& where the developer is the administrator as well.
 *&
@@ -119,7 +119,7 @@ REPORT zafd_app_deployer.
 *&
 *& A program can call the report via SUBMIT with the content as JSON
 *& (P_JSON, several apps and catalogs) and read the findings from
-*& memory ID ZAFD_APP_DEPLOYER (P_NODISP, P_ITEM: see below).
+*& memory ID ZFAD_APP_DEPLOYER (P_NODISP, P_ITEM: see below).
 *&---------------------------------------------------------------------*
 
 TABLES sscrfields.
@@ -263,7 +263,7 @@ SELECTION-SCREEN END OF BLOCK run.
 PARAMETERS p_json TYPE string NO-DISPLAY.
 " SUBMIT only: execute only the finding '<category> <object> <name>'
 PARAMETERS p_item TYPE string NO-DISPLAY.
-" SUBMIT only: no list, findings in memory ID ZAFD_APP_DEPLOYER
+" SUBMIT only: no list, findings in memory ID ZFAD_APP_DEPLOYER
 PARAMETERS p_nodisp TYPE abap_bool NO-DISPLAY.
 
 
@@ -306,7 +306,7 @@ CLASS lcl_deployer DEFINITION FINAL.
              apps     TYPE STANDARD TABLE OF ty_app WITH EMPTY KEY,
              su24     TYPE STANDARD TABLE OF ty_su24 WITH EMPTY KEY,
            END OF ty_content,
-           " one finding; the same structure is read by callers (memory ID ZAFD_APP_DEPLOYER)
+           " one finding; the same structure is read by callers (memory ID ZFAD_APP_DEPLOYER)
            BEGIN OF ty_row,
              category TYPE c LENGTH 14,
              object   TYPE trobjtype,
@@ -320,12 +320,12 @@ CLASS lcl_deployer DEFINITION FINAL.
            END OF ty_row,
            tt_row TYPE STANDARD TABLE OF ty_row WITH EMPTY KEY.
 
-    CONSTANTS: c_memory_id TYPE c LENGTH 17 VALUE 'ZAFD_APP_DEPLOYER',
+    CONSTANTS: c_memory_id TYPE c LENGTH 17 VALUE 'ZFAD_APP_DEPLOYER',
                c_dev       TYPE string VALUE `Developer`,
                c_bas       TYPE string VALUE `Basis`,
                c_usr       TYPE string VALUE `My user`,
                " comment line 1 of a role this report creates; only such a role is changed or deleted
-               c_role_mark TYPE agr_title VALUE 'Created by ZAFD_APP_DEPLOYER (Basis step)'.
+               c_role_mark TYPE agr_title VALUE 'Created by ZFAD_APP_DEPLOYER (Basis step)'.
 
     METHODS run.
     " authorizations a step lacks (empty = all there), from the values on the screen
@@ -1487,11 +1487,12 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD role_by_deployer.
-    " only a role this report created is deleted on uninstall (comment line 1; the earlier name of
-    " this report wrote its own mark). Roles of other origin stay (UNINST_MENU)
+    " only a role this report created is deleted on uninstall (comment line 1; the earlier names of
+    " this report wrote their own marks). Roles of other origin stay (UNINST_MENU)
     SELECT SINGLE @abap_true FROM agr_texts
       WHERE agr_name = @p_role AND line = '00001'
         AND ( text = @c_role_mark
+           OR text = 'Created by ZAFD_APP_DEPLOYER (Basis step)'
            OR text = 'Created by ZAIK_APP_DEPLOYER (Basis step)' )
       INTO @r.
   ENDMETHOD.
