@@ -41,3 +41,8 @@ Existing content is never overwritten. An uninstall reverses the chosen steps.
 - [Usage](docs/usage.md) – fields of each step, test run, uninstall, example
 - [Authorizations](docs/authorizations.md) – what each step needs and why
 - [Calling it from a program](docs/calling-from-a-program.md) – `SUBMIT` with JSON, findings from memory
+
+## License
+
+[MIT](LICENSE). Security issues: [SECURITY.md](SECURITY.md). Not affiliated with or endorsed by SAP SE or the abapGit
+project.
