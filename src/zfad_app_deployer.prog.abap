@@ -397,6 +397,8 @@ CLASS lcl_deployer DEFINITION FINAL.
     METHODS stable_id IMPORTING i_key TYPE string RETURNING VALUE(r) TYPE string.
     METHODS exception_text IMPORTING ix TYPE REF TO cx_root RETURNING VALUE(r) TYPE string.
     METHODS fail IMPORTING i_text TYPE csequence RETURNING VALUE(r) TYPE string.
+    " recording of role P_ROLE in P_RLTRK: planned (test run) or read back from the request
+    METHODS role_rec IMPORTING i_test TYPE abap_bool RETURNING VALUE(r) TYPE string.
     METHODS rec IMPORTING i_object TYPE trobjtype i_name TYPE csequence i_default TYPE csequence OPTIONAL
                           i_test TYPE abap_bool DEFAULT abap_false RETURNING VALUE(r) TYPE string.
     METHODS tadir_exists IMPORTING i_object TYPE trobjtype i_name TYPE csequence RETURNING VALUE(r) TYPE abap_bool.
@@ -1532,8 +1534,7 @@ CLASS lcl_deployer IMPLEMENTATION.
 
   METHOD create_role.
     DATA(lt_missing) = role_missing_catalogs( ).
-    DATA(lv_record) = COND string( WHEN p_rltrk IS NOT INITIAL THEN |, record in { p_rltrk }|
-                                   ELSE `, not recorded (no request)` ).
+    DATA(lv_record) = role_rec( abap_true ).
     DATA(lt_dupes) = duplicate_nodes( ).
     IF i_test = abap_true.
       r = |Role { p_role }: create if missing, | &&
@@ -1679,7 +1680,7 @@ CLASS lcl_deployer IMPLEMENTATION.
                  AND lt_still_lacks IS INITIAL
                   THEN |Role { p_role }: catalog(s) { concat_lines_of( table = menu_catalogs( ) sep = `, ` ) } | &&
                        |in the menu, { lv_values } authorization value(s), | &&
-                       |profile { lv_profile }{ lv_record }| &&
+                       |profile { lv_profile }{ role_rec( abap_false ) }| &&
                        COND string( WHEN lt_open IS NOT INITIAL
                                     THEN |; open field(s) { concat_lines_of( table = lt_open sep = `, ` ) } | &&
                                          |- no authorization until maintained in PFCG| )
@@ -1716,8 +1717,7 @@ CLASS lcl_deployer IMPLEMENTATION.
   METHOD remove_menu.
     " role of another origin (detect_uninstall_basis): the catalog nodes of the content leave the
     " menu, the authorizations are merged again (those of the catalogs become inactive), the role stays
-    DATA(lv_record) = COND string( WHEN p_rltrk IS NOT INITIAL THEN |, record in { p_rltrk }|
-                                   ELSE `, not recorded (no request)` ).
+    DATA(lv_record) = role_rec( abap_true ).
     DATA(lt_nodes) = menu_nodes( content_catalogs( abap_true ) ).
     IF i_test = abap_true.
       r = |Remove { lines( lt_nodes ) } catalog node(s) from the menu of { p_role }, merge authorizations, | &&
@@ -1755,15 +1755,14 @@ CLASS lcl_deployer IMPLEMENTATION.
     APPEND LINES OF lt_generate TO lt_return.
     r = COND #( WHEN menu_nodes( content_catalogs( abap_true ) ) IS INITIAL AND role_exists( ) = abap_true
                   THEN |Catalog node(s) removed from the menu of { p_role }, authorizations merged | &&
-                       |(generation rc { lv_generate_rc }){ lv_record }|
+                       |(generation rc { lv_generate_rc }){ role_rec( abap_false ) }|
                 ELSE fail( |ERROR: catalog node(s) still in the menu of { p_role }{ return_errors( lt_return ) }| ) ).
   ENDMETHOD.
 
 
   METHOD delete_role.
     " only a role this report created (detect_uninstall_basis); with its assignments and profile
-    DATA(lv_record) = COND string( WHEN p_rltrk IS NOT INITIAL THEN |, record in { p_rltrk }|
-                                   ELSE `, not recorded (no request)` ).
+    DATA(lv_record) = role_rec( abap_true ).
     IF i_test = abap_true.
       r = |Delete role { p_role } incl. user assignments and profile (PFCG API){ lv_record }|.
       RETURN.
@@ -1781,7 +1780,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA(lv_rc) = sy-subrc.
     COMMIT WORK.
     r = COND #( WHEN role_exists( ) = abap_false AND lv_rc = 0 AND lv_error IS INITIAL
-                  THEN |Role { p_role } deleted{ lv_record }|
+                  THEN |Role { p_role } deleted{ role_rec( abap_false ) }|
                 ELSE fail( |ERROR: role { p_role } not deleted (rc { lv_rc }, flag { lv_error })| ) ).
   ENDMETHOD.
 
@@ -2079,6 +2078,31 @@ CLASS lcl_deployer IMPLEMENTATION.
         ENDIF.
       ENDLOOP.
     ENDIF.
+  ENDMETHOD.
+
+
+  METHOD role_rec.
+    " roles are client customizing: PFCG records them in P_RLTRK without an error message even when
+    " nothing is recorded (e.g. a client without transports) - so after the change the request is read
+    IF p_rltrk IS INITIAL.
+      r = `, not recorded (no request)`.
+      RETURN.
+    ENDIF.
+    SELECT SINGLE cccoractiv FROM t000 WHERE mandt = @sy-mandt INTO @DATA(lv_cccoractiv).
+    IF i_test = abap_true.
+      r = COND #( WHEN lv_cccoractiv = '2' OR lv_cccoractiv = '3'
+                  THEN |, not recorded (client { sy-mandt } allows no transports, T000 setting { lv_cccoractiv })|
+                  ELSE |, record in { p_rltrk }| ).
+      RETURN.
+    ENDIF.
+    DATA(lv_role) = CONV trobj_name( p_role ).
+    SELECT SINGLE @abap_true FROM e071 AS o INNER JOIN e070 AS h ON h~trkorr = o~trkorr
+      WHERE ( h~trkorr = @p_rltrk OR h~strkorr = @p_rltrk )
+        AND o~pgmid = 'R3TR' AND o~object = 'ACGR' AND o~obj_name = @lv_role
+      INTO @DATA(lv_recorded).
+    r = COND #( WHEN lv_recorded = abap_true THEN |, recorded in { p_rltrk }|
+                ELSE |, not recorded: { p_rltrk } holds no entry for role { p_role } | &&
+                     |(client { sy-mandt }, T000 recording setting '{ lv_cccoractiv }')| ).
   ENDMETHOD.
 
 
