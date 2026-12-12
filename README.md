@@ -15,8 +15,8 @@ in a sandbox, a trial system or your development system, where the developer is 
 
 ## Quickstart
 
-1. Get the report `ZAFD_APP_DEPLOYER`: pull this repository with abapGit into a local package (e.g. `$ZAFD`), or
-   copy [`src/zafd_app_deployer.prog.abap`](src/zafd_app_deployer.prog.abap) into a new report in `$TMP`
+1. Get the report `ZFAD_APP_DEPLOYER`: pull this repository with abapGit into a local package (e.g. `$ZFAD`), or
+   copy [`src/zfad_app_deployer.prog.abap`](src/zfad_app_deployer.prog.abap) into a new report in `$TMP`
    and activate it.
 2. Start it, enter the service binding (or job catalog) and the technical catalog, choose the steps.
 3. Run with **Test run only** (the default): the list shows what is missing and what each step would do.

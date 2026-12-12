@@ -1,6 +1,6 @@
 # Usage
 
-`ZAFD_APP_DEPLOYER` deploys one Fiori app (OData V4 service binding) or application job catalog to the launchpad
+`ZFAD_APP_DEPLOYER` deploys one Fiori app (OData V4 service binding) or application job catalog to the launchpad
 of an on-premise or private cloud ABAP system, with SAP's own APIs – the way the role administration would do it
 by hand. One report, no DDIC objects; nothing depends on it.
 
@@ -35,7 +35,8 @@ SU24 value later, the next run merges it into the role.
 
 A role the deployer did not create is extended as well: catalogs into the menu, SU24 values merged, the role
 assigned. An uninstall then removes only the catalog nodes from the menu and the assignment – the role stays
-(`UNINST_MENU`). A role the deployer created is deleted on uninstall. With a business catalog the deployer never
+(`UNINST_MENU`). A role the deployer created is deleted on uninstall, also one created under its earlier name
+`ZAFD_APP_DEPLOYER`. With a business catalog the deployer never
 puts the technical catalog next to it and removes such a node it finds – the business catalog brings the same
 services and SU24 values into the role. SAP roles (`SAP_*`, `/SAP*`) are never
 changed (`ROLE_FOREIGN`): copy them first. A cross-client business catalog only gets a hint.
@@ -49,7 +50,7 @@ above, removes the app's references from the business catalog, deletes launchpad
 
 A new app `ZUI_MY_APP_O4` in your sandbox, everything in one run:
 
-1. Start `ZAFD_APP_DEPLOYER`, check all three steps.
+1. Start `ZFAD_APP_DEPLOYER`, check all three steps.
 2. Object: service binding `ZUI_MY_APP_O4`, technical catalog `ZMY_CATALOG`.
 3. Developer: semantic object `MyObject`, action `display`, UI5 app ID `my.app`, BSP application `ZMYAPP`, tile
    title, package `ZMY_FIORI_NAC` (Standard ABAP), workbench request.
@@ -60,4 +61,4 @@ A new app `ZUI_MY_APP_O4` in your sandbox, everything in one run:
 ## Findings
 
 Every row of the result list is a finding with a category. The full list with what each one does is in the header
-of [`src/zafd_app_deployer.prog.abap`](../src/zafd_app_deployer.prog.abap).
+of [`src/zfad_app_deployer.prog.abap`](../src/zfad_app_deployer.prog.abap).

@@ -29,7 +29,8 @@ JSON of `p_json`:
 
 ## Findings
 
-The deployer exports its rows to memory ID `ZAFD_APP_DEPLOYER`. Import them into a table with the same structure:
+The deployer exports its rows to memory ID `ZFAD_APP_DEPLOYER`. Import them into a table with the same structure
+(earlier versions named report and memory ID `ZAFD_APP_DEPLOYER`; a caller changes both names):
 
 ```abap
 TYPES: BEGIN OF ty_row,
@@ -45,15 +46,15 @@ TYPES: BEGIN OF ty_row,
        END OF ty_row.
 DATA rows TYPE STANDARD TABLE OF ty_row WITH EMPTY KEY.
 
-FREE MEMORY ID 'ZAFD_APP_DEPLOYER'.
-SUBMIT zafd_app_deployer WITH p_json   = json
+FREE MEMORY ID 'ZFAD_APP_DEPLOYER'.
+SUBMIT zfad_app_deployer WITH p_json   = json
                          WITH p_sdev   = abap_true
                          WITH p_facnac = package
                          WITH p_trkorr = request
                          WITH p_test   = abap_true
                          WITH p_nodisp = abap_true
                          AND RETURN.
-IMPORT rows = rows FROM MEMORY ID 'ZAFD_APP_DEPLOYER'.
+IMPORT rows = rows FROM MEMORY ID 'ZFAD_APP_DEPLOYER'.
 ```
 
 Read results from the fields, never from the texts: `FAILED` says whether an action failed, `STEP` to which step a
