@@ -325,7 +325,7 @@ CLASS lcl_deployer DEFINITION FINAL.
                c_bas       TYPE string VALUE `Basis`,
                c_usr       TYPE string VALUE `My user`,
                " comment line 1 of a role this report creates; only such a role is changed or deleted
-               c_role_mark TYPE agr_title VALUE 'Created by ZFAD_APP_DEPLOYER (Basis step)'.
+               c_role_mark TYPE agr_title VALUE 'Created by report ZFAD_APP_DEPLOYER (abap-fiori-deployer, Basis step)'.
 
     METHODS run.
     " authorizations a step lacks (empty = all there), from the values on the screen
@@ -1492,6 +1492,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     SELECT SINGLE @abap_true FROM agr_texts
       WHERE agr_name = @p_role AND line = '00001'
         AND ( text = @c_role_mark
+           OR text = 'Created by ZFAD_APP_DEPLOYER (Basis step)'
            OR text = 'Created by ZAFD_APP_DEPLOYER (Basis step)'
            OR text = 'Created by ZAIK_APP_DEPLOYER (Basis step)' )
       INTO @r.
