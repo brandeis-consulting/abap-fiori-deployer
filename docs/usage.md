@@ -16,10 +16,12 @@ technical catalog.
 | 2 Basis | PFCG role (created if missing): the business catalog in the menu – without one the technical catalog, never both (every app would show twice) –, authorizations from SU24, profile generated. Business catalog (created if missing): references to the tiles and target mappings of the technical catalog | Role, create role if missing, role description, **customizing request**, business catalog, create business catalog if missing | Role: the customizing request (roles have no package). Business catalog: customizing of this client – no package, no request, repeat in every client |
 | 3 My user | Assigns the role to a user (default: yourself), user comparison | User | – (user master of this client) |
 
-After any launchpad change of a run (catalog, app, role, business catalog, assignment) the deployer clears the
-launchpad cache of the chosen user and of your own user, as SAP's report `/UI2/INVALIDATE_CLIENT_CACHES` does for
-one user (row `LP_CACHE`). Reload the launchpad in the browser afterwards. Other users keep their cache until it
-expires; to clear it for all users, run transaction `/UI2/INVAL_CACHES`.
+After any launchpad change of a run (catalog, app, role, business catalog, assignment) the deployer clears all
+launchpad caches of the system with SAP's report `/UI2/INVALIDATE_GLOBAL_CACHES` (row `LP_CACHE`): every user
+loads the launchpad once more, so the first start is slower. This needs `S_PB_CHIP` for `X-SAP-UI2*`, activity 06;
+without it only the cache of the chosen user and of your own user is cleared, and the row says so – then an
+administrator runs transaction `/UI2/INVAL_CACHES`. Reload the launchpad in the browser (F5) or log on again
+afterwards.
 
 ## Test run
 

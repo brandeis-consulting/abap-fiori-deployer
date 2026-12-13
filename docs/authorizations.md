@@ -13,3 +13,7 @@ results.
 
 Not checked in advance: `S_USER_STA` / `S_USER_VAL` for the menu applications and values (PFCG checks them per
 value); the business catalog API has no authorization check of its own.
+
+Clearing all launchpad caches after a launchpad change (row `LP_CACHE`, report `/UI2/INVALIDATE_GLOBAL_CACHES`)
+needs `S_PB_CHIP` for `X-SAP-UI2*`, activity 06. It is not a step and locks nothing: without it the run clears
+only the cache of the chosen user and of your own user and says so in the row.
