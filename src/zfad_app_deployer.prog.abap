@@ -414,6 +414,8 @@ CLASS lcl_deployer DEFINITION FINAL.
     METHODS role_rec IMPORTING i_test TYPE abap_bool RETURNING VALUE(r) TYPE string.
     METHODS rec IMPORTING i_object TYPE trobjtype i_name TYPE csequence i_default TYPE csequence OPTIONAL
                           i_test TYPE abap_bool DEFAULT abap_false RETURNING VALUE(r) TYPE string.
+    METHODS request IMPORTING i_object TYPE trobjtype i_name TYPE csequence i_default TYPE csequence OPTIONAL
+                    RETURNING VALUE(r) TYPE trkorr.
     METHODS tadir_exists IMPORTING i_object TYPE trobjtype i_name TYPE csequence RETURNING VALUE(r) TYPE abap_bool.
     CLASS-METHODS develop IMPORTING i_type TYPE csequence i_activity TYPE activ_auth i_package TYPE devclass
                           RETURNING VALUE(r) TYPE abap_bool.
@@ -1045,7 +1047,9 @@ CLASS lcl_deployer IMPLEMENTATION.
                                                                     ( langu = ls_title-langu
                                                                       title = ls_title-title ) ) ) ).
         lo_writer->write_to_database( iv_package                  = p_facnac
-                                      iv_transport                = p_trkorr
+                                      iv_transport                = request( i_object  = 'UIAC'
+                                                                             i_name    = ls_catalog-id
+                                                                             i_default = p_facnac )
                                       iv_transport_selection_mode = 'NO_TRANSPORT_SELECTION'
                                       iv_do_data_base_commit      = abap_true ).
         r = |Created in { p_facnac }, { rec( i_object = 'UIAC' i_name = ls_catalog-id i_default = p_facnac ) }|.
@@ -1119,7 +1123,9 @@ CLASS lcl_deployer IMPLEMENTATION.
                                                              tile_title    = ls_text-title
                                                              tile_subtitle = ls_text-subtitle ) ) ) ) ).
         lo_writer->write_to_database( iv_package                  = p_facnac
-                                      iv_transport                = p_trkorr
+                                      iv_transport                = request( i_object  = 'UIAD'
+                                                                             i_name    = lv_new_id
+                                                                             i_default = p_facnac )
                                       iv_transport_selection_mode = 'NO_TRANSPORT_SELECTION'
                                       iv_do_data_base_commit      = abap_true ).
         SELECT SINGLE app_id FROM sui_tm_mm_app
@@ -1186,14 +1192,18 @@ CLASS lcl_deployer IMPLEMENTATION.
       ENDLOOP.
     ENDLOOP.
     DATA(lv_sush) = |{ ls_hash-name }{ ls_hash-type }|.
+    " a new SU24 hash (SUSH) lands in the package of its application object (e.g. G4BA)
+    SELECT SINGLE devclass FROM tadir WHERE pgmid = 'R3TR' AND object = @i_object AND obj_name = @i_name
+      INTO @DATA(lv_app_package).
+    DATA(lv_su24_request) = request( i_object = 'SUSH' i_name = lv_sush i_default = lv_app_package ).
     IF i_test = abap_true.
       r = |Write { lines( lr_x->* ) } object(s), { lv_values } value(s) for hash { ls_hash-name } | &&
-          |(SU24 API), { rec( i_object = 'SUSH' i_name = lv_sush i_test = abap_true ) }|.
+          |(SU24 API), { rec( i_object = 'SUSH' i_name = lv_sush i_default = lv_app_package i_test = abap_true ) }|.
       RETURN.
     ENDIF.
 
     TRY.
-        DATA(lo_api) = NEW cl_su2x_api( id_silent = abap_true id_trkorr_su24 = p_trkorr ).
+        DATA(lo_api) = NEW cl_su2x_api( id_silent = abap_true id_trkorr_su24 = lv_su24_request ).
         DATA(lt_appl) = VALUE usobkey_t( ( name = ls_hash-name type = ls_hash-type ) ).
         " replace: lr_x/lr_t hold the complete target state of the application. The merge mode
         " drops an application whose check flags stay the same (only default values change)
@@ -1202,7 +1212,7 @@ CLASS lcl_deployer IMPLEMENTATION.
                                    ir_t_usobt_c = lr_t
                                    id_chg_mode  = 'R' ).
         DATA lt_log TYPE bapiret2_t.
-        DATA(lv_rc) = lo_api->su2x_write_buffer_to_db( EXPORTING id_trkorr = p_trkorr
+        DATA(lv_rc) = lo_api->su2x_write_buffer_to_db( EXPORTING id_trkorr = lv_su24_request
                                                                  id_area   = 'SU24'
                                                        IMPORTING et_log    = lt_log ).
         COMMIT WORK.
@@ -1217,7 +1227,7 @@ CLASS lcl_deployer IMPLEMENTATION.
                       THEN fail( |ERROR: SU24 still differs: { concat_lines_of( table = lt_still sep = `, ` ) }:{ lv_messages }| )
                     WHEN lv_written = abap_true
                       THEN |Written:{ lines( lr_x->* ) } object(s), { lv_values } value(s), | &&
-                           |{ rec( i_object = 'SUSH' i_name = lv_sush ) }|
+                           |{ rec( i_object = 'SUSH' i_name = lv_sush i_default = lv_app_package ) }|
                     ELSE fail( |ERROR: SU24 API returned { lv_rc }:{ lv_messages }| ) ).
       CATCH cx_root INTO DATA(lx_error).
         r = fail( |ERROR: { lx_error->get_text( ) }| ).
@@ -1244,7 +1254,7 @@ CLASS lcl_deployer IMPLEMENTATION.
         lo_app->clear_buffer( ).
         lo_app->delete_app( VALUE #( app_id = lv_app_id ) ).
         lo_app->write_to_database( iv_package                  = cl_sui_tm_api_factory=>get_package( iv_app_id = lv_app_id )
-                                   iv_transport                = p_trkorr
+                                   iv_transport                = request( i_object = 'UIAD' i_name = lv_app_id )
                                    iv_transport_selection_mode = 'NO_TRANSPORT_SELECTION'
                                    iv_do_data_base_commit      = abap_true ).
         r = |Deleted UIAD { lv_app_id }, { lv_rec }|.
@@ -1269,7 +1279,9 @@ CLASS lcl_deployer IMPLEMENTATION.
       RETURN.
     ENDIF.
     TRY.
-        DATA(lo_su24) = NEW cl_su2x_api( id_silent = abap_true id_trkorr_su24 = p_trkorr ).
+        DATA(lo_su24) = NEW cl_su2x_api( id_silent      = abap_true
+                                         id_trkorr_su24 = request( i_object = 'SUSH'
+                                                                   i_name   = |{ ls_key-name }{ ls_key-type }| ) ).
         DATA(lv_errors) = ``.
         LOOP AT lo_su24->su2x_delete_appl_su24( VALUE #( name = ls_key-name type = ls_key-type ) )
              INTO DATA(ls_log) WHERE type CA 'EAX'.
@@ -1299,7 +1311,7 @@ CLASS lcl_deployer IMPLEMENTATION.
         lo_catalog->clear_buffer( ).
         lo_catalog->delete_catalog( VALUE #( id = lv_catalog ) ).
         lo_catalog->write_to_database( iv_package                  = cl_sui_tm_api_factory=>get_package( iv_cat_id = lv_catalog )
-                                       iv_transport                = p_trkorr
+                                       iv_transport                = request( i_object = 'UIAC' i_name = lv_catalog )
                                        iv_transport_selection_mode = 'NO_TRANSPORT_SELECTION'
                                        iv_do_data_base_commit      = abap_true ).
         r = |Deleted, { lv_rec }|.
@@ -2245,6 +2257,25 @@ CLASS lcl_deployer IMPLEMENTATION.
     r = COND #( WHEN lv_recorded = abap_true THEN |, recorded in { p_rltrk }|
                 ELSE |, not recorded: { p_rltrk } holds no entry for role { p_role } | &&
                      |(client { sy-mandt }, T000 recording setting '{ lv_cccoractiv }')| ).
+  ENDMETHOD.
+
+
+  METHOD request.
+    " the request for an API call: none for an object whose package records no changes (local
+    " object) - an entry in P_TRKORR would block its release ("Local object is edited without a request")
+    DATA(lv_name) = CONV sobj_name( i_name ).
+    SELECT SINGLE devclass FROM tadir WHERE pgmid = 'R3TR' AND object = @i_object AND obj_name = @lv_name
+      INTO @DATA(lv_package).
+    IF sy-subrc <> 0.
+      lv_package = i_default.
+    ENDIF.
+    IF lv_package IS NOT INITIAL.
+      SELECT SINGLE korrflag FROM tdevc WHERE devclass = @lv_package INTO @DATA(lv_korrflag).
+      IF sy-subrc = 0 AND lv_korrflag IS INITIAL.
+        RETURN.
+      ENDIF.
+    ENDIF.
+    r = p_trkorr.
   ENDMETHOD.
 
 
