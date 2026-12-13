@@ -1560,8 +1560,9 @@ CLASS lcl_deployer IMPLEMENTATION.
     ENDTRY.
     DATA(lv_reload) = `Then reload the launchpad in the browser (F5) or log on again.`.
     DATA(lv_no_auth) = |No authorization for the global invalidation (S_PB_CHIP X-SAP-UI2*, activity 06): | &&
-                       |only the cache of { lv_users } is cleared; other users see the change after their | &&
-                       |cache expires or an administrator runs transaction /UI2/INVAL_CACHES. |.
+                       |only the launchpad cache of { lv_users } is cleared (UI5 resources: for all users); | &&
+                       |other users see the change after their cache expires or an administrator runs | &&
+                       |transaction /UI2/INVAL_CACHES. |.
     IF p_test = abap_true.
       add( i_category = 'LP_CACHE' i_object = 'USER' i_name = user( ) i_follow = abap_true
            i_info = COND string( WHEN lv_global = abap_true
@@ -1927,7 +1928,8 @@ CLASS lcl_deployer IMPLEMENTATION.
         IF lv_exists = abap_true.
           lo_bcat->/ui2/if_pb_api_catalog_extend~get_chips_cust( IMPORTING et_chip        = lt_chip
                                                                            et_langu_title = lt_title ).
-          LOOP AT lt_title ASSIGNING FIELD-SYMBOL(<ls_title>) WHERE title = lv_id_title.
+          LOOP AT lt_title ASSIGNING FIELD-SYMBOL(<ls_title>).
+            CHECK <ls_title>-title = lv_id_title.
             DATA(lv_better) = VALUE #( lt_content_title[ langu = <ls_title>-langu ]-title
                                        DEFAULT VALUE #( lt_content_title[ langu = 'E' ]-title OPTIONAL ) ).
             IF lv_better IS NOT INITIAL.
