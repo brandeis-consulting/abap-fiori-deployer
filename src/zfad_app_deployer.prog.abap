@@ -1941,6 +1941,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA lv_added   TYPE i.
     DATA lv_removed TYPE i.
     DATA lv_retitled TYPE i.
+    DATA lv_titles TYPE string.
     " title: that of the (first) technical catalog, as in the role menu; a title equal to the ID
     " (set by earlier versions) is replaced, other titles stay
     DATA lt_content_title TYPE /ui2/if_pb_api_catalog_extend=>tp_t_langu_title.
@@ -1970,6 +1971,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                     AND <ls_title>-title = lv_english ).
             DATA(lv_better) = COND string( WHEN lv_own IS NOT INITIAL THEN lv_own ELSE lv_english ).
             IF lv_better IS NOT INITIAL AND lv_better <> <ls_title>-title.
+              lv_titles = |{ lv_titles }{ COND string( WHEN lv_titles IS NOT INITIAL THEN `, ` ) }| &&
+                          |{ <ls_title>-langu } '{ <ls_title>-title }' -> '{ lv_better }'|.
               <ls_title>-title = lv_better.
               lv_retitled += 1.
             ENDIF.
@@ -1977,6 +1980,8 @@ CLASS lcl_deployer IMPLEMENTATION.
           " a language of the content the business catalog has no own title for
           LOOP AT lt_content_title INTO DATA(ls_content_title).
             CHECK NOT line_exists( lt_title[ langu = ls_content_title-langu ] ).
+            lv_titles = |{ lv_titles }{ COND string( WHEN lv_titles IS NOT INITIAL THEN `, ` ) }| &&
+                        |{ ls_content_title-langu } new '{ ls_content_title-title }'|.
             INSERT ls_content_title INTO TABLE lt_title.
             lv_retitled += 1.
           ENDLOOP.
@@ -2014,7 +2019,7 @@ CLASS lcl_deployer IMPLEMENTATION.
         ENDIF.
         r = |Business catalog { p_bcat }{ COND string( WHEN lv_exists = abap_false THEN ` (new)` ) }: | &&
             |{ lv_added } reference(s) to add, { lv_removed } to remove| &&
-            |{ COND string( WHEN lv_retitled > 0 THEN `, title from the technical catalog` ) } - LOCAL in client { sy-mandt }, | &&
+            |{ COND string( WHEN lv_retitled > 0 THEN |, title from the technical catalog ({ lv_titles })| ) } - LOCAL in client { sy-mandt }, | &&
             |not transported|.
         IF i_test = abap_true.
           RETURN.
@@ -2025,7 +2030,7 @@ CLASS lcl_deployer IMPLEMENTATION.
         COMMIT WORK.
         r = |Business catalog { p_bcat }{ COND string( WHEN lv_exists = abap_false THEN ` created` ) }: | &&
             |{ lv_added } reference(s) added, { lv_removed } removed| &&
-            |{ COND string( WHEN lv_retitled > 0 THEN `, title from the technical catalog` ) } - LOCAL in client { sy-mandt }, | &&
+            |{ COND string( WHEN lv_retitled > 0 THEN |, title from the technical catalog ({ lv_titles })| ) } - LOCAL in client { sy-mandt }, | &&
             |not transported|.
       CATCH cx_root INTO DATA(lx).
         r = fail( |ERROR business catalog { p_bcat }: { exception_text( lx ) }| ).
