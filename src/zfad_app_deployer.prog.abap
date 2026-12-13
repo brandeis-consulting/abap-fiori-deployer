@@ -122,7 +122,11 @@ REPORT zfad_app_deployer.
 *&
 *& A program can call the report via SUBMIT with the content as JSON
 *& (P_JSON, several apps and catalogs) and read the findings from
-*& memory ID ZFAD_APP_DEPLOYER (P_NODISP, P_ITEM: see below).
+*& memory ID ZFAD_APP_DEPLOYER (P_NODISP, P_ITEM: see below). A caller that
+*& runs several findings one by one sets P_NOCACH on each call and clears
+*& the launchpad caches once at the end with P_CACHE (only the LP_CACHE
+*& step, no detection): each global invalidation makes the next launchpad
+*& start of every user slower.
 *&---------------------------------------------------------------------*
 
 TABLES sscrfields.
@@ -268,6 +272,10 @@ PARAMETERS p_json TYPE string NO-DISPLAY.
 PARAMETERS p_item TYPE string NO-DISPLAY.
 " SUBMIT only: no list, findings in memory ID ZFAD_APP_DEPLOYER
 PARAMETERS p_nodisp TYPE abap_bool NO-DISPLAY.
+" SUBMIT only: no launchpad cache step in this run (the caller clears once with P_CACHE)
+PARAMETERS p_nocach TYPE abap_bool NO-DISPLAY.
+" SUBMIT only: only the launchpad cache step (LP_CACHE), without detection; P_TEST: preview row
+PARAMETERS p_cache TYPE abap_bool NO-DISPLAY.
 
 
 CLASS lcl_deployer DEFINITION FINAL.
@@ -392,7 +400,8 @@ CLASS lcl_deployer DEFINITION FINAL.
     METHODS role_missing_catalogs RETURNING VALUE(rt) TYPE string_table.
     METHODS app_chips RETURNING VALUE(rt) TYPE string_table.
     METHODS user RETURNING VALUE(r) TYPE xubname.
-    METHODS clear_lp_cache.
+    METHODS clear_lp_cache
+      IMPORTING i_always TYPE abap_bool DEFAULT abap_false.
     METHODS return_errors IMPORTING it_return TYPE bapirettab RETURNING VALUE(r) TYPE string.
     METHODS app_of IMPORTING i_name TYPE csequence RETURNING VALUE(rs) TYPE ty_app.
     METHODS catalog_references IMPORTING i_catalog TYPE csequence i_broken TYPE abap_bool
@@ -416,6 +425,15 @@ ENDCLASS.
 CLASS lcl_deployer IMPLEMENTATION.
 
   METHOD run.
+    IF p_cache = abap_true.
+      " cache-only run of a caller that executed launchpad findings one by one (P_NOCACH)
+      clear_lp_cache( i_always = abap_true ).
+      EXPORT rows = mt_rows TO MEMORY ID c_memory_id.
+      IF p_nodisp = abap_false.
+        display( ).
+      ENDIF.
+      RETURN.
+    ENDIF.
     read_input( ).
     IF mv_error IS NOT INITIAL.
       add( i_category = 'CONTENT_ERROR' i_object = 'PROG' i_name = sy-repid i_info = mv_error ).
@@ -430,7 +448,9 @@ CLASS lcl_deployer IMPLEMENTATION.
       step( i_step = c_bas i_selected = p_sbas ).
       step( i_step = c_usr i_selected = p_susr ).
     ENDIF.
-    clear_lp_cache( ).
+    IF p_nocach = abap_false.
+      clear_lp_cache( ).
+    ENDIF.
     IF p_item IS NOT INITIAL.
       " the executed finding; NO_AUTH says why a step did not run
       DELETE mt_rows WHERE category <> 'NO_AUTH' AND ( action IS INITIAL OR result IS INITIAL ).
@@ -1542,7 +1562,7 @@ CLASS lcl_deployer IMPLEMENTATION.
               OR category = 'UNINST_APP' OR category = 'UNINST_CAT' ).
       EXIT.
     ENDLOOP.
-    CHECK sy-subrc = 0.
+    CHECK sy-subrc = 0 OR i_always = abap_true.
     DATA lt_user TYPE STANDARD TABLE OF xubname WITH EMPTY KEY.
     lt_user = VALUE #( ( user( ) ) ).
     IF sy-uname <> user( ).
