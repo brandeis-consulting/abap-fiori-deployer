@@ -14,7 +14,12 @@ technical catalog.
 | --- | --- | --- | --- |
 | 1 Developer | Technical launchpad catalog (UIAC, created if missing), launchpad app (UIAD: target mapping and tile, stable IDs) and SU24 default values (`S_START`) of the service binding or job catalog | Create catalog if missing, catalog title, semantic object, action, UI5 app ID, BSP application, tile title and subtitle, SU24 `S_START`, **package** (Standard ABAP), **workbench request** | The package and request on the screen |
 | 2 Basis | PFCG role (created if missing): the business catalog in the menu – without one the technical catalog, never both (every app would show twice) –, authorizations from SU24, profile generated. Business catalog (created if missing): references to the tiles and target mappings of the technical catalog | Role, create role if missing, role description, **customizing request**, business catalog, create business catalog if missing | Role: the customizing request (roles have no package). Business catalog: customizing of this client – no package, no request, repeat in every client |
-| 3 My user | Assigns the role to a user (default: yourself), user comparison, clears the user's launchpad cache | User | – (user master of this client) |
+| 3 My user | Assigns the role to a user (default: yourself), user comparison | User | – (user master of this client) |
+
+After any launchpad change of a run (catalog, app, role, business catalog, assignment) the deployer clears the
+launchpad cache of the chosen user and of your own user, as SAP's report `/UI2/INVALIDATE_CLIENT_CACHES` does for
+one user (row `LP_CACHE`). Reload the launchpad in the browser afterwards. Other users keep their cache until it
+expires; to clear it for all users, run transaction `/UI2/INVAL_CACHES`.
 
 ## Test run
 
