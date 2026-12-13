@@ -1928,14 +1928,25 @@ CLASS lcl_deployer IMPLEMENTATION.
         IF lv_exists = abap_true.
           lo_bcat->/ui2/if_pb_api_catalog_extend~get_chips_cust( IMPORTING et_chip        = lt_chip
                                                                            et_langu_title = lt_title ).
+          " replaced: a title equal to the ID, and a copy of the English title in a language the
+          " content has its own title for (the launchpad's fallback row)
+          DATA(lv_english) = VALUE string( lt_content_title[ langu = 'E' ]-title OPTIONAL ).
           LOOP AT lt_title ASSIGNING FIELD-SYMBOL(<ls_title>).
-            CHECK <ls_title>-title = lv_id_title.
-            DATA(lv_better) = VALUE #( lt_content_title[ langu = <ls_title>-langu ]-title
-                                       DEFAULT VALUE #( lt_content_title[ langu = 'E' ]-title OPTIONAL ) ).
-            IF lv_better IS NOT INITIAL.
+            DATA(lv_own) = VALUE string( lt_content_title[ langu = <ls_title>-langu ]-title OPTIONAL ).
+            CHECK <ls_title>-title = lv_id_title
+               OR ( <ls_title>-langu <> 'E' AND lv_own IS NOT INITIAL AND lv_own <> lv_english
+                    AND <ls_title>-title = lv_english ).
+            DATA(lv_better) = COND string( WHEN lv_own IS NOT INITIAL THEN lv_own ELSE lv_english ).
+            IF lv_better IS NOT INITIAL AND lv_better <> <ls_title>-title.
               <ls_title>-title = lv_better.
               lv_retitled += 1.
             ENDIF.
+          ENDLOOP.
+          " a language of the content the business catalog has no own title for
+          LOOP AT lt_content_title INTO DATA(ls_content_title).
+            CHECK NOT line_exists( lt_title[ langu = ls_content_title-langu ] ).
+            INSERT ls_content_title INTO TABLE lt_title.
+            lv_retitled += 1.
           ENDLOOP.
         ELSE.
           lt_title = COND #( WHEN lt_content_title IS NOT INITIAL THEN lt_content_title
