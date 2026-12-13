@@ -1355,8 +1355,8 @@ CLASS lcl_deployer IMPLEMENTATION.
 
   METHOD use_bcat.
     " with P_BCAT the role menu holds the business catalog only: it references the apps of the
-    " technical catalogs, and PFCG takes the same services and SU24 values from it (checked on 2023,
-    " execution-model#98). When it exists (local or cross-client) or this run creates it
+    " technical catalogs, and PFCG takes the same services and SU24 values from it (checked on a
+    " system with release 2023). When it exists (local or cross-client) or this run creates it
     CHECK p_bcat IS NOT INITIAL.
     DATA(lv_page) = |X-SAP-UI2-CATALOGPAGE:{ p_bcat }|.
     SELECT SINGLE @abap_true FROM /ui2/pb_c_pagem WHERE id = @lv_page INTO @r.
