@@ -1644,6 +1644,9 @@ CLASS lcl_deployer IMPLEMENTATION.
                                WHEN lv_failed = abap_true
                                  THEN |Launchpad caches not (fully) cleared - run transaction /UI2/INVAL_CACHES. |
                                ELSE lv_no_auth ) && lv_reload ).
+    " not all caches cleared (an error, or no authorization for the global report): FAILED marks
+    " the row, so callers show it as a warning - the users of others see the change later
+    mt_rows[ lines( mt_rows ) ]-failed = xsdbool( lv_global = abap_false ).
   ENDMETHOD.
 
 
