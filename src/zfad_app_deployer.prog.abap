@@ -1818,6 +1818,15 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA lt_title TYPE /ui2/if_pb_api_catalog_extend=>tp_t_langu_title.
     DATA lv_added   TYPE i.
     DATA lv_removed TYPE i.
+    DATA lv_retitled TYPE i.
+    " title: that of the (first) technical catalog, as in the role menu; a title equal to the ID
+    " (set by earlier versions) is replaced, other titles stay
+    DATA lt_content_title TYPE /ui2/if_pb_api_catalog_extend=>tp_t_langu_title.
+    IF ms_content-catalogs IS NOT INITIAL.
+      lt_content_title = VALUE #( FOR ls_ct IN ms_content-catalogs[ 1 ]-titles
+                                  ( langu = ls_ct-langu title = ls_ct-title ) ).
+    ENDIF.
+    DATA(lv_id_title) = condense( CONV string( p_bcat ) ).
     DATA(lv_page) = |X-SAP-UI2-CATALOGPAGE:{ p_bcat }|.
     SELECT SINGLE @abap_true FROM /ui2/pb_c_pagem WHERE id = @lv_page INTO @DATA(lv_exists).
     IF lv_exists = abap_false AND ( i_uninst = abap_true OR p_newbct = abap_false ).
@@ -1829,8 +1838,17 @@ CLASS lcl_deployer IMPLEMENTATION.
         IF lv_exists = abap_true.
           lo_bcat->/ui2/if_pb_api_catalog_extend~get_chips_cust( IMPORTING et_chip        = lt_chip
                                                                            et_langu_title = lt_title ).
+          LOOP AT lt_title ASSIGNING FIELD-SYMBOL(<ls_title>) WHERE title = lv_id_title.
+            DATA(lv_better) = VALUE #( lt_content_title[ langu = <ls_title>-langu ]-title
+                                       DEFAULT VALUE #( lt_content_title[ langu = 'E' ]-title OPTIONAL ) ).
+            IF lv_better IS NOT INITIAL.
+              <ls_title>-title = lv_better.
+              lv_retitled += 1.
+            ENDIF.
+          ENDLOOP.
         ELSE.
-          lt_title = VALUE #( ( langu = sy-langu title = condense( CONV string( p_bcat ) ) ) ).
+          lt_title = COND #( WHEN lt_content_title IS NOT INITIAL THEN lt_content_title
+                             ELSE VALUE #( ( langu = sy-langu title = lv_id_title ) ) ).
         ENDIF.
         LOOP AT ms_content-catalogs INTO DATA(ls_catalog).
           DATA(lv_tech)   = |X-SAP-UI2-CATALOGPAGE:{ ls_catalog-id }|.
@@ -1857,11 +1875,12 @@ CLASS lcl_deployer IMPLEMENTATION.
             lv_added += 1.
           ENDLOOP.
         ENDLOOP.
-        IF lv_added = 0 AND lv_removed = 0.
+        IF lv_added = 0 AND lv_removed = 0 AND lv_retitled = 0.
           RETURN.
         ENDIF.
         r = |Business catalog { p_bcat }{ COND string( WHEN lv_exists = abap_false THEN ` (new)` ) }: | &&
-            |{ lv_added } reference(s) to add, { lv_removed } to remove - LOCAL in client { sy-mandt }, | &&
+            |{ lv_added } reference(s) to add, { lv_removed } to remove| &&
+            |{ COND string( WHEN lv_retitled > 0 THEN `, title from the technical catalog` ) } - LOCAL in client { sy-mandt }, | &&
             |not transported|.
         IF i_test = abap_true.
           RETURN.
@@ -1871,7 +1890,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                                                             iv_transport_enabled = abap_false ).
         COMMIT WORK.
         r = |Business catalog { p_bcat }{ COND string( WHEN lv_exists = abap_false THEN ` created` ) }: | &&
-            |{ lv_added } reference(s) added, { lv_removed } removed - LOCAL in client { sy-mandt }, | &&
+            |{ lv_added } reference(s) added, { lv_removed } removed| &&
+            |{ COND string( WHEN lv_retitled > 0 THEN `, title from the technical catalog` ) } - LOCAL in client { sy-mandt }, | &&
             |not transported|.
       CATCH cx_root INTO DATA(lx).
         r = fail( |ERROR business catalog { p_bcat }: { exception_text( lx ) }| ).
