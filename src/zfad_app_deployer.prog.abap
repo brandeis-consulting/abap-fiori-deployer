@@ -2470,8 +2470,9 @@ AT SELECTION-SCREEN OUTPUT.
   ENDLOOP.
 
 AT SELECTION-SCREEN.
-  " required fields of the chosen steps - only when the report is executed from its screen
-  CHECK p_json IS INITIAL AND ( sscrfields-ucomm = 'ONLI' OR sscrfields-ucomm = 'SJOB' OR sscrfields-ucomm = 'PRIN' ).
+  " required fields of the chosen steps - only when the report is executed from its screen;
+  " a cache-only run (P_CACHE) needs none of them
+  CHECK p_json IS INITIAL AND p_cache = abap_false AND ( sscrfields-ucomm = 'ONLI' OR sscrfields-ucomm = 'SJOB' OR sscrfields-ucomm = 'PRIN' ).
   IF p_sdev = abap_false AND p_sbas = abap_false AND p_susr = abap_false.
     MESSAGE `Choose at least one step` TYPE 'E'.
   ENDIF.
