@@ -114,8 +114,9 @@ REPORT zfad_app_deployer.
 *&  UNINST_CAT    technical catalog deleted (launchpad API)
 *&  General
 *&  NO_AUTH       a chosen step lacks authorizations: skipped
-*&  LP_CACHE      after a launchpad change: launchpad cache of P_USER and
-*&                of the own user cleared; hint for other users
+*&  LP_CACHE      after a launchpad change: all launchpad caches cleared
+*&                (/UI2/INVALIDATE_GLOBAL_CACHES); without authorization
+*&                only those of P_USER and the own user, with a hint
 *&  CONTENT_ERROR the input is incomplete (e.g. an app in a catalog that
 *&                is neither given nor in the system)
 *&
@@ -1530,10 +1531,9 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD clear_lp_cache.
-    " the launchpad caches catalogs, tiles and roles per user, the UI5 resources by a cache buster
-    " token: after a launchpad change of this run both are cleared for P_USER and the own user,
-    " as SAP's report /UI2/INVALIDATE_CLIENT_CACHES does for one user (no extra authorization).
-    " Other users keep their cache until it expires or is cleared for all users
+    " the launchpad caches catalogs, tiles and roles per user and globally, the UI5 resources by a
+    " cache buster token: after a launchpad change of this run all caches are cleared (global
+    " report, if authorized), always the caches of P_USER and the own user and the token
     LOOP AT mt_rows TRANSPORTING NO FIELDS
          WHERE result IS NOT INITIAL
            AND ( category = 'LP_CATALOG' OR category = 'LP_APP' OR category = 'ROLE_UPDATE'
@@ -1549,14 +1549,43 @@ CLASS lcl_deployer IMPLEMENTATION.
       APPEND sy-uname TO lt_user.
     ENDIF.
     DATA(lv_users) = concat_lines_of( table = lt_user sep = `, ` ).
-    DATA(lv_others) = `Other users: transaction /UI2/INVAL_CACHES (all users of the system) or report ` &&
-                      `/UI2/INVALIDATE_CLIENT_CACHES (one user); then reload the launchpad in the browser`.
+    " global: SAP's report /UI2/INVALIDATE_GLOBAL_CACHES (launchpad, navigation tree and chip caches
+    " of all users and clients) - needs S_PB_CHIP X-SAP-UI2* activity 06, as the report checks
+    DATA(lv_global) = abap_false.
+    TRY.
+        lv_global = /ui2/cl_utils_factory=>get_auth_utils( )->has_auth_pb_chip( iv_chip_name = 'X-SAP-UI2*'
+                                                                                iv_actvt     = '06' ).
+      CATCH cx_root.
+        lv_global = abap_false.
+    ENDTRY.
+    DATA(lv_reload) = `Then reload the launchpad in the browser (F5) or log on again.`.
+    DATA(lv_no_auth) = |No authorization for the global invalidation (S_PB_CHIP X-SAP-UI2*, activity 06): | &&
+                       |only the cache of { lv_users } is cleared; other users see the change after their | &&
+                       |cache expires or an administrator runs transaction /UI2/INVAL_CACHES. |.
     IF p_test = abap_true.
       add( i_category = 'LP_CACHE' i_object = 'USER' i_name = user( ) i_follow = abap_true
-           i_info = |After the launchpad changes: launchpad cache of { lv_users } is cleared. { lv_others }| ).
+           i_info = COND string( WHEN lv_global = abap_true
+                                 THEN |After the launchpad changes: all launchpad caches are cleared | &&
+                                      |(report /UI2/INVALIDATE_GLOBAL_CACHES) - all users load the launchpad | &&
+                                      |once more, the first start is slower. |
+                                 ELSE lv_no_auth ) && lv_reload ).
       RETURN.
     ENDIF.
     DATA(lv_failed) = abap_false.
+    IF lv_global = abap_true.
+      DATA lt_msg TYPE bapirettab.
+      FREE MEMORY ID '/UI2/INVALIDATE_GLOBAL_CACHES'.
+      SUBMIT /ui2/invalidate_global_caches WITH gv_test = abap_false
+                                           WITH gv_exe  = abap_true
+                                           EXPORTING LIST TO MEMORY AND RETURN.
+      CALL FUNCTION 'LIST_FREE_MEMORY'.
+      IMPORT msg = lt_msg FROM MEMORY ID '/UI2/INVALIDATE_GLOBAL_CACHES'.
+      FREE MEMORY ID '/UI2/INVALIDATE_GLOBAL_CACHES'.
+      IF line_exists( lt_msg[ type = 'E' ] ).
+        lv_global = abap_false.
+        lv_failed = abap_true.
+      ENDIF.
+    ENDIF.
     LOOP AT lt_user INTO DATA(lv_user).
       TRY.
           CALL METHOD ('/UI2/CL_CACHE_MANAGER')=>('INVALIDATE_CACHE')
@@ -1576,10 +1605,12 @@ CLASS lcl_deployer IMPLEMENTATION.
         lv_failed = abap_true.
     ENDTRY.
     add( i_category = 'LP_CACHE' i_object = 'USER' i_name = user( ) i_follow = abap_true
-         i_info = COND string( WHEN lv_failed = abap_false
-                          THEN |Launchpad cache of { lv_users } cleared - reload the launchpad in the browser. |
-                          ELSE |Launchpad cache of { lv_users } not (fully) cleared - run report | &&
-                               |/UI2/INVALIDATE_CLIENT_CACHES. | ) && lv_others ).
+         i_info = COND string( WHEN lv_global = abap_true
+                                 THEN |All launchpad caches cleared (report /UI2/INVALIDATE_GLOBAL_CACHES) - | &&
+                                      |all users load the launchpad once more, the first start is slower. |
+                               WHEN lv_failed = abap_true
+                                 THEN |Launchpad caches not (fully) cleared - run transaction /UI2/INVAL_CACHES. |
+                               ELSE lv_no_auth ) && lv_reload ).
   ENDMETHOD.
 
 
@@ -2272,11 +2303,12 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `/UI2/FLPCM_CUST). Roles with P_BCAT show the apps. Reversible: uninstall step Basis.`
       WHEN 'BCAT_MISSING'  THEN `Hint only: the business catalog does not exist and "create if missing" is off.`
       WHEN 'LP_CACHE'      THEN `After a launchpad change of the run (catalog, app, role, business catalog, ` &&
-                                `assignment): the launchpad cache of P_USER and of the own user is cleared ` &&
-                                `(/UI2/CL_CACHE_MANAGER, UI5 cache buster token), as SAP's report ` &&
-                                `/UI2/INVALIDATE_CLIENT_CACHES does. Other users keep their cache until it expires; ` &&
-                                `clear it for all with transaction /UI2/INVAL_CACHES. Then reload the launchpad in the ` &&
-                                `browser. No transport, nothing to reverse.`
+                                `assignment): all launchpad caches of the system are cleared with SAP's report ` &&
+                                `/UI2/INVALIDATE_GLOBAL_CACHES (transaction /UI2/INVAL_CACHES) - every user loads ` &&
+                                `the launchpad once more, the first start is slower. Needs S_PB_CHIP X-SAP-UI2* ` &&
+                                `activity 06; without it only the cache of P_USER and the own user is cleared ` &&
+                                `(hint). Also the UI5 cache buster token. Then reload the launchpad in the browser. ` &&
+                                `No transport, nothing to reverse.`
       WHEN 'BCAT_FOREIGN'  THEN `Hint only: P_BCAT exists as cross-client business catalog (configuration layer). The ` &&
                                 `page builder API records such a change only with a dialog, so it is not changed: ` &&
                                 `maintain it in /UI2/FLPCM_CONF.`
