@@ -2535,9 +2535,13 @@ AT SELECTION-SCREEN OUTPUT.
   c_ndev = COND #( WHEN gv_ndev IS NOT INITIAL THEN |No authorization: { gv_ndev }| ).
   c_nbas = COND #( WHEN gv_nbas IS NOT INITIAL THEN |No authorization: { gv_nbas }| ).
   c_nusr = COND #( WHEN gv_nusr IS NOT INITIAL THEN |No authorization: { gv_nusr }| ).
-  IF gv_ndev IS NOT INITIAL. CLEAR p_sdev. ENDIF.
-  IF gv_nbas IS NOT INITIAL. CLEAR p_sbas. ENDIF.
-  IF gv_nusr IS NOT INITIAL. CLEAR p_susr. ENDIF.
+  " untick a locked step only on a screen a person sees: this event also runs for SUBMIT and in a
+  " job, where the step must stay chosen so the run reports it as NO_AUTH instead of skipping it silently
+  IF sy-batch = abap_false AND p_nodisp = abap_false.
+    IF gv_ndev IS NOT INITIAL. CLEAR p_sdev. ENDIF.
+    IF gv_nbas IS NOT INITIAL. CLEAR p_sbas. ENDIF.
+    IF gv_nusr IS NOT INITIAL. CLEAR p_susr. ENDIF.
+  ENDIF.
   LOOP AT SCREEN.
     CASE screen-group1.
       WHEN 'DEV'. screen-input  = COND #( WHEN gv_ndev IS INITIAL THEN 1 ELSE 0 ).
