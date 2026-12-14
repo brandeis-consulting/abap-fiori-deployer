@@ -58,14 +58,15 @@ REPORT zfad_app_deployer.
 *&             uninstall 06 - PRGN_RFC_CREATE_AGR_MULTIPLE,
 *&             CL_PFCG_MENU_MODIFY (CL_SPCG_TOOLS=>AUTH_CHECK_SINGLE),
 *&             PRGN_AUTO_GENERATE_PROFILE_NEW, PRGN_ACTIVITY_GROUP_DELETE.
-*&             Business catalog P_BCAT: S_WDR_ADM activity 02, or
-*&             S_DEVELOP WDCC activity 02 - the check SAP's launchpad
+*&             Business catalog P_BCAT: S_WDR_ADM activity 02 and 03, or
+*&             S_DEVELOP WDCC activity 02 and 03 - the check SAP's launchpad
 *&             tools make for client-specific changes; the page builder
 *&             API itself has no AUTHORITY-CHECK.
 *&             Not checked in advance: S_USER_STA / S_USER_VAL for the
 *&             menu applications and values (checked per value by
 *&             PFCG).
-*&  My user    S_USER_AGR role P_ROLE, activity 22 (assign) and
+*&  My user    S_USER_SAS role P_ROLE activity 22, S_TCODE PFUD (user
+*&             comparison), S_USER_AGR role P_ROLE, activity 22 (assign) and
 *&             S_USER_GRP user group of P_USER, activity 22 or 02 (by
 *&             customizing) - PRGN_RFC_ADD_USERS /
 *&             PRGN_USER_ASSIGNMENT_CHANGE (CL_PRGN_TOOLS)
@@ -530,13 +531,16 @@ CLASS lcl_deployer IMPLEMENTATION.
           DATA(lv_bcat_auth) = abap_false.
           TRY.
               DATA(li_ui2_auth) = /ui2/cl_utils_factory=>get_auth_utils( ).
-              lv_bcat_auth = xsdbool( li_ui2_auth->has_auth_wdr_adm( iv_activity = '02' ) = abap_true
-                                   OR li_ui2_auth->has_auth_develop_wdcc( iv_activity = '02' ) = abap_true ).
+              " change (02) and display (03): the page builder reads the catalog before it changes it
+              lv_bcat_auth = xsdbool( ( li_ui2_auth->has_auth_wdr_adm( iv_activity = '02' ) = abap_true
+                                    AND li_ui2_auth->has_auth_wdr_adm( iv_activity = '03' ) = abap_true )
+                                   OR ( li_ui2_auth->has_auth_develop_wdcc( iv_activity = '02' ) = abap_true
+                                    AND li_ui2_auth->has_auth_develop_wdcc( iv_activity = '03' ) = abap_true ) ).
             CATCH cx_root.
               lv_bcat_auth = abap_false.
           ENDTRY.
           IF lv_bcat_auth = abap_false.
-            APPEND |S_WDR_ADM activity 02 (or S_DEVELOP WDCC activity 02) for business catalog { p_bcat }|
+            APPEND |S_WDR_ADM activity 02 and 03 (or S_DEVELOP WDCC activity 02 and 03) for business catalog { p_bcat }|
                    TO lt_missing.
           ENDIF.
         ENDIF.
@@ -561,6 +565,17 @@ CLASS lcl_deployer IMPLEMENTATION.
         ENDLOOP.
       WHEN c_usr.
         CHECK p_role IS NOT INITIAL.
+        " PRGN_RFC_ADD_USERS checks S_USER_SAS without reporting it; the user comparison (RHAUTUPD_NEW)
+        " checks the transaction PFUD
+        AUTHORITY-CHECK OBJECT 'S_USER_SAS' ID 'ACTVT' FIELD '22' ID 'ACT_GROUP' FIELD p_role
+                                           ID 'CLASS' DUMMY ID 'PROFILE' DUMMY ID 'SUBSYSTEM' DUMMY.
+        IF sy-subrc <> 0.
+          APPEND |S_USER_SAS { p_role } activity 22| TO lt_missing.
+        ENDIF.
+        AUTHORITY-CHECK OBJECT 'S_TCODE' ID 'TCD' FIELD 'PFUD'.
+        IF sy-subrc <> 0.
+          APPEND `S_TCODE PFUD (user comparison)` TO lt_missing.
+        ENDIF.
         IF role_auth( '22' ) = abap_false.
           APPEND |S_USER_AGR { p_role } activity 22| TO lt_missing.
         ENDIF.
@@ -2070,7 +2085,7 @@ CLASS lcl_deployer IMPLEMENTATION.
   METHOD assign_role.
     DATA(lv_user) = user( ).
     IF i_test = abap_true.
-      r = |Add role { p_role } to user { lv_user } (valid from today, other roles stay), clear launchpad cache|.
+      r = |Add role { p_role } to user { lv_user } (valid from today, other roles stay), user comparison|.
       RETURN.
     ENDIF.
     DATA lt_add          TYPE STANDARD TABLE OF str_agrs.
@@ -2120,7 +2135,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                 WHEN lt_unauthorized IS NOT INITIAL THEN fail( `ERROR: no authorization to assign the role` )
                 WHEN lt_enqueued IS NOT INITIAL THEN fail( `ERROR: user or role locked` )
                 WHEN lt_not_existing IS NOT INITIAL THEN fail( `ERROR: user or role does not exist` )
-                ELSE fail( |ERROR: not assigned (rc { lv_rc })| ) ).
+                ELSE fail( |ERROR: not assigned, no reason returned (rc { lv_rc }) - probably S_USER_SAS | &&
+                           |activity 22 for { p_role }: see transaction SU53| ) ).
   ENDMETHOD.
 
 
