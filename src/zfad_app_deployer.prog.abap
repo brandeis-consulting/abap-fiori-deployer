@@ -2,6 +2,8 @@ REPORT zfad_app_deployer.
 *&---------------------------------------------------------------------*
 *& ABAP Fiori Deployer
 *& https://github.com/brandeis-consulting/abap-fiori-deployer
+*& Copyright (c) 2026 Brandeis Consulting GmbH - MIT License, see LICENSE
+*& SPDX-License-Identifier: MIT
 *&
 *& Deploys one Fiori app (OData V4 service binding) or application job
 *& catalog to the launchpad of an ABAP system with SAP's own APIs: what
@@ -35,7 +37,8 @@ REPORT zfad_app_deployer.
 *& Uninstall (P_UNINST) reverses the chosen steps (My user, Basis,
 *& Developer in this order). Test run (P_TEST, default) first: it only
 *& lists what is missing and what would be done. Existing content is
-*& never overwritten. Shared fields: service binding or job catalog and
+*& not overwritten, except SU24 values of the input that differ
+*& (SU24_UPDATE); existing roles are extended. Shared fields: service binding or job catalog and
 *& the technical catalog (Developer and Basis need it).
 *&
 *& Authorizations: when the screen is shown, the report checks for every
@@ -455,7 +458,9 @@ CLASS lcl_deployer IMPLEMENTATION.
     ENDIF.
     IF p_item IS NOT INITIAL.
       " the executed finding; NO_AUTH says why a step did not run
-      DELETE mt_rows WHERE category <> 'NO_AUTH' AND ( action IS INITIAL OR result IS INITIAL ).
+      " LP_CACHE stays: without P_NOCACH this call cleared the caches, FAILED says if only partly
+      DELETE mt_rows WHERE category <> 'NO_AUTH' AND category <> 'LP_CACHE'
+                       AND ( action IS INITIAL OR result IS INITIAL ).
     ENDIF.
     EXPORT rows = mt_rows TO MEMORY ID c_memory_id.
     IF p_nodisp = abap_false.
@@ -2385,12 +2390,12 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `page builder API records such a change only with a dialog, so it is not changed: ` &&
                                 `maintain it in /UI2/FLPCM_CONF.`
       WHEN 'USER_ASSIGN'   THEN `Assigns P_ROLE to P_USER (added, valid from today, other roles stay; ` &&
-                                `PRGN_RFC_ADD_USERS), user comparison for the role (RHAUTUPD_NEW, like PFUD) and ` &&
-                                `clears the launchpad cache of the user. Changes the authorizations of that user, ` &&
+                                `PRGN_RFC_ADD_USERS), user comparison for the role (RHAUTUPD_NEW, like PFUD); the ` &&
+                                `launchpad caches are cleared at the end of the run (LP_CACHE). Changes the authorizations of that user, ` &&
                                 `only in this client. Reversible: uninstall step My user (or SU01/PFCG).`
       WHEN 'USER_WAITING'  THEN `Hint only: the role does not exist yet - run step Basis first.`
       WHEN 'UNINST_USER'   THEN `Removes the assignment of P_ROLE to P_USER (PRGN_USER_ASSIGNMENT_CHANGE), user ` &&
-                                `comparison, launchpad cache. Reversible: step My user.`
+                                `comparison; launchpad caches: LP_CACHE at the end of the run. Reversible: step My user.`
       WHEN 'UNINST_ROLE'   THEN `Deletes the role P_ROLE incl. its user assignments and profile ` &&
                                 `(PRGN_ACTIVITY_GROUP_DELETE), recorded in P_RLTRK if given - only a role this report ` &&
                                 `created. Reversible: step Basis creates it again.`
