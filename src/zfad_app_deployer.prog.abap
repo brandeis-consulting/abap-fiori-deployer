@@ -58,10 +58,13 @@ REPORT zfad_app_deployer.
 *&             uninstall 06 - PRGN_RFC_CREATE_AGR_MULTIPLE,
 *&             CL_PFCG_MENU_MODIFY (CL_SPCG_TOOLS=>AUTH_CHECK_SINGLE),
 *&             PRGN_AUTO_GENERATE_PROFILE_NEW, PRGN_ACTIVITY_GROUP_DELETE.
+*&             Business catalog P_BCAT: S_WDR_ADM activity 02, or
+*&             S_DEVELOP WDCC activity 02 - the check SAP's launchpad
+*&             tools make for client-specific changes; the page builder
+*&             API itself has no AUTHORITY-CHECK.
 *&             Not checked in advance: S_USER_STA / S_USER_VAL for the
 *&             menu applications and values (checked per value by
-*&             PFCG); the business catalog API (page builder) has no
-*&             own AUTHORITY-CHECK.
+*&             PFCG).
 *&  My user    S_USER_AGR role P_ROLE, activity 22 (assign) and
 *&             S_USER_GRP user group of P_USER, activity 22 or 02 (by
 *&             customizing) - PRGN_RFC_ADD_USERS /
@@ -520,6 +523,23 @@ CLASS lcl_deployer IMPLEMENTATION.
           ENDIF.
         ENDIF.
       WHEN c_bas.
+        " business catalog: client-specific launchpad customizing (a Web Dynpro configuration of the
+        " page builder) - the page builder API checks nothing, so the check SAP's launchpad tools make
+        " for client-specific changes: S_WDR_ADM change, or S_DEVELOP WDCC change (/UI2/CL_WD_CFG_UTILS)
+        IF p_bcat IS NOT INITIAL.
+          DATA(lv_bcat_auth) = abap_false.
+          TRY.
+              DATA(li_ui2_auth) = /ui2/cl_utils_factory=>get_auth_utils( ).
+              lv_bcat_auth = xsdbool( li_ui2_auth->has_auth_wdr_adm( iv_activity = '02' ) = abap_true
+                                   OR li_ui2_auth->has_auth_develop_wdcc( iv_activity = '02' ) = abap_true ).
+            CATCH cx_root.
+              lv_bcat_auth = abap_false.
+          ENDTRY.
+          IF lv_bcat_auth = abap_false.
+            APPEND |S_WDR_ADM activity 02 (or S_DEVELOP WDCC activity 02) for business catalog { p_bcat }|
+                   TO lt_missing.
+          ENDIF.
+        ENDIF.
         CHECK p_role IS NOT INITIAL.
         DATA lt_acts TYPE STANDARD TABLE OF activ_auth WITH EMPTY KEY.
         IF p_uninst = abap_true.
