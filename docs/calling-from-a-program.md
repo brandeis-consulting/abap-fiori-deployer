@@ -4,10 +4,11 @@ For **developers of an installer or another program** that deploys apps with `ZF
 result. The program runs the deployer with `SUBMIT` and reads its findings from ABAP memory. It needs no object of
 the deployer; it only knows the report name, the parameters, the JSON format and the row structure below.
 
-## Parameters
+## Which parameters to pass
 
 All parameters of the screen, plus five that only `SUBMIT` uses (marked *SUBMIT only*). Check boxes are
-`abap_bool` (`X` or blank).
+`abap_bool` (`X` or blank). Parameters you do not pass keep their default – e.g. pass `p_sdev = abap_false` for a
+run of step Basis only.
 
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -33,7 +34,7 @@ All parameters of the screen, plus five that only `SUBMIT` uses (marked *SUBMIT 
 | `p_uninst` | check box | blank | Uninstall the chosen steps |
 | `p_test` | check box | `X` | Test run: nothing is changed. **Pass `p_test = abap_false` for a real run.** |
 | `p_json` | string | – | *SUBMIT only*: the content as JSON (below) instead of `p_srvb`, `p_jobc`, `p_cat`, `p_cattl`, `p_semobj` … `p_subtl` and `p_start`; `p_facnac`, `p_trkorr`, `p_newcat` and the Basis and My user fields still apply |
-| `p_item` | string | – | *SUBMIT only*: execute only the finding `<category> <object> <name>` – take `CATEGORY`, `OBJECT` and `OBJ_NAME` of a row of a test run, separated by single blanks. The exported rows are reduced to that finding, `NO_AUTH` rows and `LP_CACHE` |
+| `p_item` | string | – | *SUBMIT only*: execute only the finding `<category> <object> <name>` – take `CATEGORY`, `OBJECT` and `OBJ_NAME` of a row of a test run, separated by single blanks. The exported rows are reduced to that finding, `NO_AUTH` rows and `LP_CACHE`; input errors are not exported. No row of the finding means it was not found (done already, mistyped, or invalid input – run without `p_item` to see `CONTENT_ERROR`) |
 | `p_nodisp` | `abap_bool` | blank | *SUBMIT only*: no list, findings only in memory |
 | `p_nocach` | `abap_bool` | blank | *SUBMIT only*: no launchpad cache step in this run |
 | `p_cache` | `abap_bool` | blank | *SUBMIT only*: only the launchpad cache step (`LP_CACHE`), no detection; with `p_test` a preview row |
@@ -41,7 +42,7 @@ All parameters of the screen, plus five that only `SUBMIT` uses (marked *SUBMIT 
 Each run with a launchpad change clears the launchpad caches of all users (see [Usage](usage.md)). A program that
 executes findings one by one sets `p_nocach` on each call and clears the caches once at the end with `p_cache`.
 
-## JSON of `p_json`
+## How to pass the content as JSON (`p_json`)
 
 ```json
 {"catalogs":[{"id":"ZMY_CATALOG","titles":[{"langu":"E","title":"My apps"}]}],
@@ -51,20 +52,21 @@ executes findings one by one sets `p_nocach` on each call and clears the caches 
           "authorizations":[{"object":"S_START","okflag":"X","fields":[]}]}]}
 ```
 
-| Key | Required | Meaning |
-| --- | --- | --- |
-| `catalogs[].id` | yes | Technical catalog ID |
-| `catalogs[].titles[]` | no | `langu`: 1-character SAP language key (e.g. `E`, not `EN`); `title` |
-| `apps[].catalog` | yes | Technical catalog of the app – in `catalogs` or already in the system |
-| `apps[].semanticObject`, `action` | yes | Intent of the target mapping |
-| `apps[].ui5AppId`, `bsp` | yes | UI5 app ID and BSP application (must exist, else the app is skipped) |
-| `apps[].texts[]` | no | `langu`, `title`, `subtitle` of the tile |
-| `su24[].object`, `name` | yes | `G4BA` with the service binding name, or `SAJC` with the job catalog name |
-| `su24[].authorizations[]` | yes | `object`: authorization object; `okflag`: SU24 proposal status (`USOBX_C-OKFLAG`) – `Y` "default with field values" (the values go into the role), `X` "no default" (checked, no values); `fields[]`: `field` and `values` (only with `Y`) |
+| Key | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `catalogs[].id` | string | yes | Technical catalog ID |
+| `catalogs[].titles[]` | array of objects | no | `langu`: 1-character SAP language key (e.g. `E`, not `EN`); `title` |
+| `apps[].catalog` | string | yes | Technical catalog of the app – in `catalogs` or already in the system |
+| `apps[].semanticObject`, `action` | string | yes | Intent of the target mapping |
+| `apps[].ui5AppId`, `bsp` | string | yes | UI5 app ID (`sap.app.id` of the manifest) and BSP application (must exist, else the app is skipped without a row) |
+| `apps[].texts[]` | array of objects | no | `langu`, `title`, `subtitle` of the tile |
+| `su24[].object`, `name` | string | yes | `G4BA` with the service binding name, or `SAJC` with the job catalog name; an object that does not exist is skipped without a row |
+| `su24[].authorizations[]` | array of objects | yes | `object`: authorization object; `okflag`: SU24 proposal status (`USOBX_C-OKFLAG`), written as given – use `Y` "default with field values" (the values go into the role) or `X` "no default" (checked, no values); `fields[]`: `field` (string) and `values` (array of strings) – give values only with `Y` |
 
-JSON input adds no `S_START` by itself: list it under `su24` as in the example.
+Keys are case-sensitive camelCase as shown; unknown or misspelled keys are ignored without a row. JSON input adds
+no `S_START` by itself: list it under `su24` as in the example.
 
-## Read the result
+## How to read the result
 
 The deployer exports its rows to memory ID `ZFAD_APP_DEPLOYER`. Import them into a table with the same structure
 (earlier versions named report and memory ID `ZAFD_APP_DEPLOYER`; a caller changes both names):
@@ -96,15 +98,18 @@ IMPORT rows = rows FROM MEMORY ID 'ZFAD_APP_DEPLOYER'.
 
 Read results from the fields, never from the texts:
 
-- `FAILED = X`: the action of the row failed. On the row `LP_CACHE` it means the caches were cleared only partly –
-  a warning, the content itself is in place.
-- A row `CONTENT_ERROR` means nothing ran (e.g. invalid JSON); its `FAILED` is blank – check the category.
-- A row `NO_AUTH` with `STEP = 'BAS'` means the step Basis was skipped for lack of authorizations.
+- **Failure:** `FAILED = X` on a row with an action – that action failed.
+- **Warning:** `FAILED = X` on the row `LP_CACHE` – the caches were cleared only partly, the content is in place.
+- **Not done:** a row `CONTENT_ERROR` – part of the input is incomplete or invalid, and that part did not run (its
+  `STEP` says which step; with `OBJECT = 'PROG'` the input could not be read and nothing ran). A row `NO_AUTH` –
+  the step in `STEP` was skipped for lack of authorizations. Both have `FAILED` blank: check the category.
+- **Hint:** a row without action (`ACTION` empty) – the category in the table below says what is open.
+- Whether a change was recorded in a request is only in the text of `RESULT` ("recorded in", "not recorded").
 
 A change of this structure is a change of the contract: `IMPORT` fails with `CX_SY_IMPORT_MISMATCH_ERROR` when the
 caller's structure differs.
 
-## Categories
+## What each category means
 
 | Category | Step | Action | Meaning |
 | --- | --- | --- | --- |
@@ -133,10 +138,10 @@ caller's structure differs.
 | `UNINST_SU24` | DEV | yes | Uninstall: SU24 values deleted |
 | `UNINST_CAT` | DEV | yes | Uninstall: technical catalog deleted |
 | `NO_AUTH` | any | no | A chosen step lacks authorizations: skipped |
-| `LP_CACHE` | – | no | Launchpad caches cleared (or a preview in a test run) |
-| `CONTENT_ERROR` | – | no | The input is incomplete or invalid: nothing ran |
+| `LP_CACHE` | last step of the run (empty with `p_cache`) | no | Launchpad caches cleared (or a preview in a test run) |
+| `CONTENT_ERROR` | any (empty: input unreadable) | no | Part of the input is incomplete or invalid: that part did not run |
 
 ## Check
 
-Run your call once with `p_test = abap_true`: the imported table is not empty and has no row `CONTENT_ERROR` or
-`NO_AUTH`. Then run it with `p_test = abap_false`.
+Run your call once with `p_test = abap_true`: the imported table has no row `CONTENT_ERROR` or `NO_AUTH` (an empty
+table means there is nothing to do). Then run it with `p_test = abap_false` and check `FAILED`.

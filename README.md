@@ -1,7 +1,8 @@
 # ABAP Fiori Deployer
 
 Brings your Fiori app to the launchpad of an on-premise or private cloud ABAP system – technical catalog,
-launchpad app, SU24 values, role, business catalog and role assignment – with SAP's own APIs, in one report.
+launchpad app, SU24 values, role, business catalog and role assignment – with SAP's own (partly unreleased) APIs,
+no direct table changes, in one report.
 
 For ABAP developers who build their own Fiori apps, and for the role administrators of their systems.
 
@@ -44,7 +45,8 @@ Chosen by check box – one per run, one after the other, or all in one run:
 After a launchpad change the deployer clears the launchpad caches of all users, so everybody's next launchpad start
 is slower.
 
-Existing content is not overwritten, except SU24 values of the input that differ; existing roles are extended. An
+Existing content is not overwritten, except SU24 values of the input that differ; existing roles are extended and the
+business catalog is cleaned up ([Usage](docs/usage.md#run-a-test-run-first)). An
 uninstall removes what the steps created – including the whole technical catalog and all SU24 values of the
 service binding – and a deleted role loses all its user assignments ([Usage](docs/usage.md#uninstall)).
 
@@ -59,6 +61,7 @@ service binding – and a deleted role loses all its user assignments ([Usage](d
 [MIT](LICENSE) – provided as is, without warranty or support obligation; test in a sandbox first. Security issues:
 [SECURITY.md](SECURITY.md).
 
-Not affiliated with or endorsed by SAP SE or the abapGit project. SAP, SAP Fiori, SAP S/4HANA, ABAP and other SAP
-products mentioned are trademarks or registered trademarks of SAP SE in Germany and other countries. GitHub is a
+Not affiliated with or endorsed by SAP SE or the abapGit project. SAP, SAP Fiori, ABAP and other SAP products and
+services mentioned are trademarks or registered trademarks of SAP SE (or an SAP affiliate company) in Germany and
+other countries. GitHub is a
 trademark of GitHub, Inc.
