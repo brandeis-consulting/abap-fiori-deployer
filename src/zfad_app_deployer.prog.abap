@@ -1086,7 +1086,8 @@ CLASS lcl_deployer IMPLEMENTATION.
 
   METHOD app_of.
     LOOP AT ms_content-apps INTO DATA(ls_app).
-      IF |{ ls_app-semantic_object }-{ ls_app-action }| = i_name.
+      " the row's OBJ_NAME (SOBJ_NAME, 40 characters) cuts longer intents: compare as it is stored
+      IF CONV sobj_name( |{ ls_app-semantic_object }-{ ls_app-action }| ) = CONV sobj_name( i_name ).
         rs = ls_app.
         RETURN.
       ENDIF.
