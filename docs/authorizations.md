@@ -1,35 +1,45 @@
 # Authorizations
 
-For **basis and security administrators** who decide whether developers may run `ZFAD_APP_DEPLOYER` in a system
-and which authorizations to grant, and for **developers** who want to know why a step is locked. Read "What can a
-user do with it?" first, then grant per step; the page ends with a check.
+For **developers, role administrators and user administrators** who want to know which steps of
+`ZFAD_APP_DEPLOYER` they can run, and for **auditors** who check what the report changes. The deployer needs no
+authorizations of its own: each step needs what the person who does that work by hand already has. The page ends
+with a check.
 
 Object types used below: `UIAC` technical launchpad catalog, `UIAD` launchpad app, `SUSK` SU24 values, `WDCC` Web
 Dynpro component configuration (a business catalog is one).
 
-## What can a user do with it?
+## Who runs which step?
 
-- **Grant authorizations to themselves or to others.** Step Developer writes the SU24 default values of the input
-  (also `*`, and other objects than `S_START` when the installation kit passes the content as JSON). Step Basis merges them into the
-  role unchanged – also into an existing customer role – and regenerates its profile. Step My user assigns the role
-  and runs the user comparison for the role, so **every** user of the role gets the new profile, not only the
-  chosen one. In a shared system restrict `S_USER_AGR` `ACT_GROUP` to the roles meant for it (e.g. `ZDEV_*`) and
-  give `S_USER_GRP` activities `22` and `02` only to administrators.
-- **Remove things others use (uninstall).** Step Basis deletes a role the deployer created with all its user
-  assignments. Step Developer deletes the whole technical catalog with every app in it, and all SU24 values of the
-  service binding or job catalog. Step Basis removes the app references from the business catalog (without an app
-  in the input: all references to the technical catalog).
-- **Change client customizing.** A business catalog is client-specific and not transported; changing it needs the
-  authorization in the row "Basis: business catalog" below.
+| Step | Done by hand today by | Needs what that person already has for |
+| --- | --- | --- |
+| 1 Developer | the developer | launchpad catalog and app, SU24 values (transactions `/UI2/FLPD_CONF`, `SU24`) |
+| 2 Basis | the role administrator | role and business catalog (`PFCG`, `/UI2/FLPD_CUST`) |
+| 3 My user | the user administrator | role assignment and user comparison (`SU01`, `PFUD`) |
 
-## Grant per step
+When the screen is shown, the deployer checks for every chosen step the authorizations SAP's APIs and launchpad
+tools check (table below). A step you may not run stays visible but locked, with a line naming what is missing (e.g.
+`No authorization: S_USER_AGR ZMY_ROLE activity 22`); called by a program or as a job, the step is skipped and the
+result has a row `NO_AUTH`. Run the steps you may, and hand the others to the person who does that work – each step
+can be run on its own, with the same input. No one needs new authorizations because of the deployer.
 
-When the screen is shown, the deployer checks for every chosen step the authorizations below – the checks SAP's
-APIs and launchpad tools make. A step without them stays visible but locked, with a line naming what is missing
-(e.g. `No authorization: S_USER_AGR ZMY_ROLE activity 22`). Grant them in a role of the person who runs the report
-(transaction `PFCG`, tab Authorizations, "Change authorization data", then "Manually" for each object). A test
-run needs the same authorizations: the steps are locked by the same check. "The role" is the role on the screen,
-"the user" the user of step My user (default: the person who runs the report).
+## What the steps change
+
+- **Authorizations of others.** Step Developer writes the SU24 default values of the input (also `*`, and other
+  objects than `S_START` when the installation kit passes the content as JSON). Step Basis merges them into the role
+  unchanged – also into an existing customer role – and regenerates its profile. Step My user assigns the role and
+  runs the user comparison for the role, so **every** user of the role gets the new profile, not only the chosen
+  one. A person who may run all three steps can so grant authorizations to themselves – as with `SU24`, `PFCG` and
+  `SU01` by hand.
+- **Things others use (uninstall).** Step Basis deletes a role the deployer created with all its user assignments.
+  Step Developer deletes the whole technical catalog with every app in it, and all SU24 values of the service binding
+  or job catalog. Step Basis removes the app references from the business catalog (without an app in the input: all
+  references to the technical catalog).
+- **Client customizing.** A business catalog is client-specific and not transported.
+
+## What each step checks
+
+"The role" is the role on the screen, "the user" the user of step My user (default: the person who runs the report).
+A test run is locked by the same check as a real run.
 
 | Step | Authorization object: field = value (checked in advance) |
 | --- | --- |
@@ -46,8 +56,8 @@ are checked by SAP's functions at run time. Also not checked in advance: `S_USER
 entries and values of the role (PFCG checks them per value), and `S_ABPLNGVS` `ACTVT` = `06` with `ABP_LNG_VS` = the
 ABAP language version of the app, which SAP checks when an app is deleted if the switchable authorization scenario
 `ABAP_LANGUAGE_VERSION` (transaction `SACF`) is active. A missing one appears as an `ERROR` result in a real
-run; transaction `SU53` of the user shows which. We ran this page's role on an SAP S/4HANA 2025 system for step
-Developer, Basis and My user; your release may check more.
+run; transaction `SU53` of the user shows which. We ran the three steps on an SAP S/4HANA 2025 system with a user that had
+exactly these authorizations; your release may check more.
 
 ## Who may clear the launchpad caches for all users?
 
@@ -61,9 +71,9 @@ transaction `/UI2/INVAL_CACHES`.
 
 ## Check
 
-Run the report with **Test run only** and the steps you granted. No block shows a "No authorization" line, and the
-result list has no row `NO_AUTH` (a chosen step skipped for lack of authorizations). Authorizations that are not
-checked in advance show up only in a real run, as `ERROR` results.
+Run the report with **Test run only** and the steps you want to run. No block shows a "No authorization" line, and the
+result list has no row `NO_AUTH` (a chosen step skipped for lack of authorizations). A locked step goes to the person who does that work. Authorizations
+that are not checked in advance show up only in a real run, as `ERROR` results.
 
 This page describes the checks of the current version; it is provided as is (see [LICENSE](../LICENSE)) – check it
 against your own security concept.

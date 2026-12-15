@@ -10,14 +10,15 @@ For ABAP developers who build their own Fiori apps, and for the role administrat
 
 abapGit delivers your service binding, but not what makes the app usable: the launchpad catalog and app, the
 authorization defaults, the role. Usually that is a page of manual steps in several transactions, split between
-developer and role administration. The deployer does these steps and checks the main authorizations first. It
-records the changes in the requests you name where the package and the client record changes; the business
-catalog is client-local and never transported. The result list says for each change whether it was recorded.
+developer and role administration. The deployer does these steps and checks first which of them you may run; the
+others go to the person who does that work. It records the changes in the requests you name where the package and
+the client record changes; the business catalog is client-local and never transported. The result list says for
+each change whether it was recorded.
 
 It is meant for in-house development: your own Fiori apps (OData V4 service bindings) and application job catalogs,
 in a sandbox, a trial system or your development system, where the developer is often the administrator as well.
-Together its steps let a user grant authorizations to themselves – see [Authorizations](docs/authorizations.md)
-before you offer it in a shared system.
+Each step needs only what the person doing that work by hand already has – see
+[Authorizations](docs/authorizations.md) for who runs which step and what the steps change.
 
 ## Quickstart
 
