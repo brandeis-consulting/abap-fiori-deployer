@@ -35,6 +35,7 @@ run needs the same authorizations: the steps are locked by the same check. "The 
 | --- | --- |
 | Start the report | `S_TCODE` `TCD` = `SA38`, or a transaction you create for the report – not checked by the deployer; not needed when the report runs as a background job |
 | Developer: catalog and app | `S_DEVELOP` `DEVCLASS` = the package on the screen, `OBJTYPE` = `UIAC` and `UIAD`, `OBJNAME` = `*`, `P_GROUP` = `*`, `ACTVT` = `01`. Uninstall: `ACTVT` = `06` for the package of the catalog (checked in advance for any package; the API checks the real one) |
+| Developer: apps (with a semantic object, JSON input, and always on uninstall) | `S_WDR_ADM` `WD_ACTVT` = `02`, `WD_COMPID` = `*`, `WD_APPLID` = `*` – or `S_DEVELOP` `DEVCLASS` = `*`, `OBJTYPE` = `WDCC`, `OBJNAME` = `*`, `P_GROUP` = `*`, `ACTVT` = `02` (SAP's app API checks it when it deletes an app; uninstall deletes the catalog with its apps) |
 | Developer: SU24 values (only when SU24 values are written: check box "SU24 `S_START`", on by default, or JSON input) | `S_DEVELOP` `DEVCLASS` = `*`, `OBJTYPE` = `SUSK`, `OBJNAME` = `*`, `P_GROUP` = `*`, `ACTVT` = `02` (uninstall: `06`) |
 | Basis: business catalog (only with one) | `S_WDR_ADM` `WD_ACTVT` = `02` and `03`, `WD_COMPID` = `*`, `WD_APPLID` = `*` – or `S_DEVELOP` `DEVCLASS` = `*`, `OBJTYPE` = `WDCC`, `OBJNAME` = `*`, `P_GROUP` = `*`, `ACTVT` = `02` and `03` |
 | Basis: role (only with one) | `S_USER_AGR` `ACT_GROUP` = the role, `ACTVT` = `02` and `64`; `01` if the role is created; `21` with a customizing request. Uninstall: `06` for a role the deployer created; `02`, `64` (and `21`) for a role of other origin – the latter not checked in advance |
@@ -42,7 +43,9 @@ run needs the same authorizations: the steps are locked by the same check. "The 
 
 The deployer checks `S_USER_SAS` and `PFUD` in advance only for the role and activity; the other `S_USER_SAS` fields
 are checked by SAP's functions at run time. Also not checked in advance: `S_USER_STA` / `S_USER_VAL` for the menu
-entries and values of the role (PFCG checks them per value). A missing one appears as an `ERROR` result in a real
+entries and values of the role (PFCG checks them per value), and `S_ABPLNGVS` `ACTVT` = `06` with `ABP_LNG_VS` = the
+ABAP language version of the app, which SAP checks when an app is deleted if the switchable authorization scenario
+`ABAP_LANGUAGE_VERSION` (transaction `SACF`) is active. A missing one appears as an `ERROR` result in a real
 run; transaction `SU53` of the user shows which. We ran this page's role on an SAP S/4HANA 2025 system for step
 Developer, Basis and My user; your release may check more.
 
