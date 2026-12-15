@@ -10,7 +10,7 @@ Dynpro component configuration (a business catalog is one).
 ## What can a user do with it?
 
 - **Grant authorizations to themselves or to others.** Step Developer writes the SU24 default values of the input
-  (also `*`, and other objects than `S_START` when the report is called with JSON). Step Basis merges them into the
+  (also `*`, and other objects than `S_START` when the installation kit passes the content as JSON). Step Basis merges them into the
   role unchanged – also into an existing customer role – and regenerates its profile. Step My user assigns the role
   and runs the user comparison for the role, so **every** user of the role gets the new profile, not only the
   chosen one. In a shared system restrict `S_USER_AGR` `ACT_GROUP` to the roles meant for it (e.g. `ZDEV_*`) and
@@ -35,8 +35,8 @@ run needs the same authorizations: the steps are locked by the same check. "The 
 | --- | --- |
 | Start the report | `S_TCODE` `TCD` = `SA38`, or a transaction you create for the report – not checked by the deployer; not needed when the report runs as a background job |
 | Developer: catalog and app | `S_DEVELOP` `DEVCLASS` = the package on the screen, `OBJTYPE` = `UIAC` and `UIAD`, `OBJNAME` = `*`, `P_GROUP` = `*`, `ACTVT` = `01`. Uninstall: `ACTVT` = `06` for the package of the catalog (checked in advance for any package; the API checks the real one) |
-| Developer: apps (with a semantic object, JSON input, and always on uninstall) | `S_WDR_ADM` `WD_ACTVT` = `02`, `WD_COMPID` = `*`, `WD_APPLID` = `*` – or `S_DEVELOP` `DEVCLASS` = `*`, `OBJTYPE` = `WDCC`, `OBJNAME` = `*`, `P_GROUP` = `*`, `ACTVT` = `02` (SAP's app API checks it when it deletes an app; uninstall deletes the catalog with its apps) |
-| Developer: SU24 values (only when SU24 values are written: check box "SU24 `S_START`", on by default, or JSON input) | `S_DEVELOP` `DEVCLASS` = `*`, `OBJTYPE` = `SUSK`, `OBJNAME` = `*`, `P_GROUP` = `*`, `ACTVT` = `02` (uninstall: `06`) |
+| Developer: apps (with a semantic object, content from the installation kit, and always on uninstall) | `S_WDR_ADM` `WD_ACTVT` = `02`, `WD_COMPID` = `*`, `WD_APPLID` = `*` – or `S_DEVELOP` `DEVCLASS` = `*`, `OBJTYPE` = `WDCC`, `OBJNAME` = `*`, `P_GROUP` = `*`, `ACTVT` = `02` (SAP's app API checks it when it deletes an app; uninstall deletes the catalog with its apps) |
+| Developer: SU24 values (only when SU24 values are written: check box "SU24 `S_START`", on by default, or content from the installation kit) | `S_DEVELOP` `DEVCLASS` = `*`, `OBJTYPE` = `SUSK`, `OBJNAME` = `*`, `P_GROUP` = `*`, `ACTVT` = `02` (uninstall: `06`) |
 | Basis: business catalog (only with one) | `S_WDR_ADM` `WD_ACTVT` = `02` and `03`, `WD_COMPID` = `*`, `WD_APPLID` = `*` – or `S_DEVELOP` `DEVCLASS` = `*`, `OBJTYPE` = `WDCC`, `OBJNAME` = `*`, `P_GROUP` = `*`, `ACTVT` = `02` and `03` |
 | Basis: role (only with one) | `S_USER_AGR` `ACT_GROUP` = the role, `ACTVT` = `02` and `64`; `01` if the role is created; `21` with a customizing request. Uninstall: `06` for a role the deployer created; `02`, `64` (and `21`) for a role of other origin – the latter not checked in advance |
 | My user | `S_USER_AGR` `ACT_GROUP` = the role, `ACTVT` = `22`; `S_USER_GRP` `CLASS` = the user group of the user, `ACTVT` = `22` (the deployer also accepts `02`); `S_USER_SAS` `ACTVT` = `22`, `ACT_GROUP` = the role and blank, `CLASS` = the user group of the user, `PROFILE` = the role's generated profile (e.g. `T-*`) and blank, `SUBSYSTEM` = blank and the logical system of this client; `S_TCODE` `TCD` = `PFUD` (user comparison) |

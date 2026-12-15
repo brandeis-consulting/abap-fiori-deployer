@@ -54,7 +54,6 @@ service binding – and a deleted role loses all its user assignments ([Usage](d
 
 - [Usage](docs/usage.md) – fields of each step, test run, uninstall, example
 - [Authorizations](docs/authorizations.md) – what each step needs and allows
-- [Calling it from a program](docs/calling-from-a-program.md) – `SUBMIT` with JSON, parameters, result rows
 
 ## License
 

@@ -100,5 +100,5 @@ A new app `ZUI_MY_APP_O4` in your sandbox, everything in one run:
 Open the launchpad (reload with F5): the tile of your app is in the catalog of your role and starts the app. The
 result list has no row with an `ERROR` result.
 
-Every row of the result list is a finding with a category; the categories are listed in
-[Calling it from a program](calling-from-a-program.md#what-each-category-means).
+Every row of the result list is a finding with a category; a column of the result list explains each
+category and what its action does.
