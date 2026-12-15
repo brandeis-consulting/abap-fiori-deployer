@@ -52,7 +52,9 @@ REPORT zfad_app_deployer.
 *&             CL_SUI_TM_APP_WRITER / _MODIFIER via
 *&             /UI2/CL_AUTH_UTILS; S_DEVELOP object type SUSK, activity
 *&             02 (uninstall: 06) - CL_SU2X_API (CL_SU2X_GEN=>
-*&             SU2X_AUTHORITY_FOR_APPL)
+*&             SU2X_AUTHORITY_FOR_APPL). Apps (with a semantic object,
+*&             JSON input, uninstall): S_WDR_ADM activity 02 or S_DEVELOP
+*&             WDCC 02 - the app writer checks it when it deletes an app.
 *&  Basis      S_USER_AGR role P_ROLE, activity 02 (change) and 64
 *&             (generate), 01 if the role is created, 21 with P_RLTRK,
 *&             uninstall 06 - PRGN_RFC_CREATE_AGR_MULTIPLE,
@@ -427,6 +429,8 @@ CLASS lcl_deployer DEFINITION FINAL.
     CLASS-METHODS develop IMPORTING i_type TYPE csequence i_activity TYPE activ_auth i_package TYPE devclass
                           RETURNING VALUE(r) TYPE abap_bool.
     CLASS-METHODS role_auth IMPORTING i_activity TYPE activ_auth RETURNING VALUE(r) TYPE abap_bool.
+    " client-specific launchpad configuration (apps, business catalogs): SAP's /UI2 check
+    CLASS-METHODS cfg_auth IMPORTING i_activity TYPE activ_auth RETURNING VALUE(r) TYPE abap_bool.
     METHODS display.
 ENDCLASS.
 
@@ -517,6 +521,12 @@ CLASS lcl_deployer IMPLEMENTATION.
         IF develop( i_type = 'UIAD' i_activity = lv_act i_package = lv_package ) = abap_false.
           APPEND |S_DEVELOP UIAD{ lv_in } activity { lv_act }| TO lt_missing.
         ENDIF.
+        " apps (target mappings and tiles) are launchpad configuration: SAP's API checks S_WDR_ADM 02 when it
+        " deletes one - uninstall deletes the catalog with its apps, so check before anything is deleted
+        IF ( p_uninst = abap_true OR p_semobj IS NOT INITIAL OR p_json IS NOT INITIAL )
+           AND cfg_auth( '02' ) = abap_false.
+          APPEND `S_WDR_ADM activity 02 (or S_DEVELOP WDCC activity 02) for the launchpad apps` TO lt_missing.
+        ENDIF.
         IF p_start = abap_true OR p_json IS NOT INITIAL.
           lv_act = COND #( WHEN p_uninst = abap_true THEN '06' ELSE '02' ).
           IF develop( i_type = 'SUSK' i_activity = lv_act i_package = '' ) = abap_false.
@@ -528,18 +538,8 @@ CLASS lcl_deployer IMPLEMENTATION.
         " page builder) - the page builder API checks nothing, so the check SAP's launchpad tools make
         " for client-specific changes: S_WDR_ADM change, or S_DEVELOP WDCC change (/UI2/CL_WD_CFG_UTILS)
         IF p_bcat IS NOT INITIAL.
-          DATA(lv_bcat_auth) = abap_false.
-          TRY.
-              DATA(li_ui2_auth) = /ui2/cl_utils_factory=>get_auth_utils( ).
-              " change (02) and display (03): the page builder reads the catalog before it changes it
-              lv_bcat_auth = xsdbool( ( li_ui2_auth->has_auth_wdr_adm( iv_activity = '02' ) = abap_true
-                                    AND li_ui2_auth->has_auth_wdr_adm( iv_activity = '03' ) = abap_true )
-                                   OR ( li_ui2_auth->has_auth_develop_wdcc( iv_activity = '02' ) = abap_true
-                                    AND li_ui2_auth->has_auth_develop_wdcc( iv_activity = '03' ) = abap_true ) ).
-            CATCH cx_root.
-              lv_bcat_auth = abap_false.
-          ENDTRY.
-          IF lv_bcat_auth = abap_false.
+          " change (02) and display (03): the page builder reads the catalog before it changes it
+          IF cfg_auth( '02' ) = abap_false OR cfg_auth( '03' ) = abap_false.
             APPEND |S_WDR_ADM activity 02 and 03 (or S_DEVELOP WDCC activity 02 and 03) for business catalog { p_bcat }|
                    TO lt_missing.
           ENDIF.
@@ -590,6 +590,18 @@ CLASS lcl_deployer IMPLEMENTATION.
         ENDIF.
     ENDCASE.
     r = concat_lines_of( table = lt_missing sep = `, ` ).
+  ENDMETHOD.
+
+
+  METHOD cfg_auth.
+    " what /UI2/CL_WD_CFG_UTILS accepts for client-specific changes: S_WDR_ADM, or S_DEVELOP WDCC
+    TRY.
+        DATA(li_auth) = /ui2/cl_utils_factory=>get_auth_utils( ).
+        r = xsdbool( li_auth->has_auth_wdr_adm( iv_activity = i_activity ) = abap_true
+                  OR li_auth->has_auth_develop_wdcc( iv_activity = i_activity ) = abap_true ).
+      CATCH cx_root.
+        r = abap_false.
+    ENDTRY.
   ENDMETHOD.
 
 
