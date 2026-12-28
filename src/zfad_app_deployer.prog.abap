@@ -106,7 +106,8 @@ REPORT zfad_app_deployer.
 *&  ROLE_OPEN     hint: fields without a default value stay open (no *);
 *&                PFCG generates no profile until they are maintained
 *&  ROLE_MISSING  role missing and P_NEWROL off: not created
-*&  ROLE_WAITING  hint: the technical catalog does not exist yet
+*&  ROLE_WAITING  hint: the technical catalog (without one: the job
+*&                catalog) does not exist yet
 *&  ROLE_FOREIGN  hint: P_ROLE is an SAP role (SAP_*) - never changed
 *&  BCAT_UPDATE   business catalog missing or incomplete: references
 *&                added (page builder API, local customizing)
@@ -426,6 +427,10 @@ CLASS lcl_deployer DEFINITION FINAL.
     METHODS missing_jobs RETURNING VALUE(rt) TYPE tt_job.
     METHODS job_names IMPORTING it_jobs TYPE tt_job RETURNING VALUE(r) TYPE string.
     METHODS job_nodes RETURNING VALUE(rt) TYPE string_table.
+    " job catalogs in the menu of a role this report created that no longer exist in the system
+    METHODS dead_jobs RETURNING VALUE(rt) TYPE tt_job.
+    " menu nodes of a job catalog, without those below a catalog node (they go with the catalog)
+    METHODS own_nodes IMPORTING i_hash TYPE usobhash-name RETURNING VALUE(rt) TYPE string_table.
     METHODS delete_jobs RETURNING VALUE(r) TYPE string.
     METHODS service_nodes IMPORTING i_hash TYPE usobhash-name RETURNING VALUE(rt) TYPE string_table.
     METHODS in_menu IMPORTING i_object TYPE csequence i_name TYPE csequence RETURNING VALUE(r) TYPE abap_bool.
@@ -828,18 +833,21 @@ CLASS lcl_deployer IMPLEMENTATION.
 
   METHOD detect_basis.
     " step Basis: business catalog P_BCAT, then role P_ROLE (P_BCAT in the menu, without it the
-    " technical catalogs) - the role calculates its apps from the filled business catalog
-    IF ms_content-catalogs IS INITIAL.
+    " technical catalogs) - the role calculates its apps from the filled business catalog. Without a
+    " technical catalog the role takes the job catalogs only and there is no business catalog
+    DATA(lv_catalogs) = xsdbool( ms_content-catalogs IS NOT INITIAL ).
+    IF lv_catalogs = abap_false AND NOT line_exists( ms_content-su24[ object = `SAJC` ] ).
       add( i_category = 'CONTENT_ERROR' i_object = 'UIAC' i_name = `P_CAT`
-           i_info = `Step Basis: enter the technical catalog` ).
+           i_info = `Step Basis: enter the technical catalog or an application job catalog` ).
       RETURN.
     ENDIF.
-    IF p_role IS INITIAL AND p_bcat IS INITIAL.
+    IF p_role IS INITIAL AND ( p_bcat IS INITIAL OR lv_catalogs = abap_false ).
       add( i_category = 'CONTENT_ERROR' i_object = 'ACGR' i_name = `P_ROLE`
-           i_info = `Step Basis: enter a role or a business catalog` ).
+           i_info = COND #( WHEN lv_catalogs = abap_true THEN `Step Basis: enter a role or a business catalog`
+                            ELSE `Step Basis: enter a role for the application job catalog` ) ).
       RETURN.
     ENDIF.
-    IF p_bcat IS NOT INITIAL.
+    IF p_bcat IS NOT INITIAL AND lv_catalogs = abap_true.
       detect_bcat( ).
     ENDIF.
     IF p_role IS NOT INITIAL.
@@ -879,6 +887,13 @@ CLASS lcl_deployer IMPLEMENTATION.
                     |takes them when they exist (step Developer), then run again| ).
       RETURN.
     ENDIF.
+    " jobs only: no role without a menu entry
+    IF ms_content-catalogs IS INITIAL AND content_jobs( ) IS INITIAL.
+      add( i_category = 'ROLE_WAITING' i_object = 'ACGR' i_name = p_role i_follow = abap_true
+           i_info = `No application job catalog of the input is in the system with SU24 values - the role ` &&
+                    `takes them when they exist (step Developer), then run again` ).
+      RETURN.
+    ENDIF.
     IF lv_exists = abap_false AND p_newrol = abap_false.
       add( i_category = 'ROLE_MISSING' i_object = 'ACGR' i_name = p_role i_follow = abap_true
            i_info = |Role { p_role } missing - not created (option "create if missing" is off)| ).
@@ -892,13 +907,14 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA(lt_lacks) = COND string_table( WHEN lv_exists = abap_true THEN role_lacks( ) ).
     " job catalogs of the content: their menu entries bring S_START and the SU24 values of the jobs
     DATA(lt_jobs) = missing_jobs( ).
+    DATA(lt_dead) = dead_jobs( ).
     " with open fields PFCG generates no profile, a further run would not either: hint ROLE_OPEN
     DATA(lt_open) = COND string_table( WHEN lv_exists = abap_true THEN open_fields( ) ).
     DATA(lv_no_profile) = xsdbool( lt_open IS INITIAL AND active_profile( ) IS INITIAL ).
     " open fields the SU24 input gives a value for: the role takes them when it is merged again
     DATA(lt_fillable) = fillable_fields( lt_open ).
     IF lv_exists = abap_false OR lt_missing IS NOT INITIAL OR lt_dupes IS NOT INITIAL OR lv_outdated IS NOT INITIAL
-    OR lt_jobs IS NOT INITIAL OR lv_no_profile = abap_true
+    OR lt_jobs IS NOT INITIAL OR lt_dead IS NOT INITIAL OR lv_no_profile = abap_true
     OR lt_lacks IS NOT INITIAL OR lt_fillable IS NOT INITIAL OR lv_pending = abap_true.
       add( i_category = 'ROLE_UPDATE' i_object = 'ACGR' i_name = p_role i_follow = abap_true
            i_info = COND string(
@@ -909,8 +925,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                              |stays, the technical catalog node(s) go|
                       WHEN lt_missing IS NOT INITIAL OR lv_pending = abap_true
                         THEN |Role { p_role } lacks catalog(s) { concat_lines_of( table = lt_missing sep = `, ` ) }|
-                      WHEN lt_jobs IS NOT INITIAL
-                        THEN |Role { p_role } is extended|
+                      WHEN lt_jobs IS NOT INITIAL OR lt_dead IS NOT INITIAL
+                        THEN |Role { p_role } is adapted|
                       WHEN lv_outdated IS NOT INITIAL
                         THEN |Role { p_role }: apps of catalog(s) { concat_lines_of( table = content_catalogs( )
                              sep = `, ` ) } changed { lv_outdated }, after its menu was calculated - their | &&
@@ -924,6 +940,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                       ELSE |Role { p_role } has no generated profile| ) &&
                     COND string( WHEN lt_jobs IS NOT INITIAL
                                  THEN |; job catalog(s) not in the menu: { job_names( lt_jobs ) }| ) &&
+                    COND string( WHEN lt_dead IS NOT INITIAL
+                                 THEN |; deleted job catalog(s) still in the menu: { job_names( lt_dead ) }| ) &&
                     COND string( WHEN lv_pending = abap_true THEN ` (catalog created by step Developer first)` )
            i_action = `Create/extend role (PFCG API)` ).
       RETURN.
@@ -1471,7 +1489,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     " with P_BCAT the role menu holds the business catalog only: it references the apps of the
     " technical catalogs, and PFCG takes the same services and SU24 values from it (checked on a
     " system with release 2023). When it exists (local or cross-client) or this run creates it
-    CHECK p_bcat IS NOT INITIAL.
+    CHECK p_bcat IS NOT INITIAL AND ms_content-catalogs IS NOT INITIAL.
     DATA(lv_page) = |X-SAP-UI2-CATALOGPAGE:{ p_bcat }|.
     SELECT SINGLE @abap_true FROM /ui2/pb_c_pagem WHERE id = @lv_page INTO @r.
     IF r = abap_false.
@@ -1732,6 +1750,7 @@ CLASS lcl_deployer IMPLEMENTATION.
       SELECT SINGLE name FROM usobhash
         WHERE type = 'HT' AND pgmid = 'R3TR' AND object = 'SAJC' AND obj_name = @ls_job-name
         INTO @ls_job-hash.
+      " no hash: not registered for SU24 (SU24_WAITING), PFCG cannot take it into a menu
       CHECK sy-subrc = 0 AND NOT line_exists( rt[ name = ls_job-name ] ).
       APPEND ls_job TO rt.
     ENDLOOP.
@@ -1754,19 +1773,43 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD job_nodes.
-    " menu nodes of the job catalogs of the content for the uninstall - not those below a catalog
-    " node: they belong to the catalog and go with it
+    " menu nodes of the job catalogs of the content for the uninstall
     LOOP AT content_jobs( abap_true ) INTO DATA(ls_job).
-      LOOP AT service_nodes( ls_job-hash ) INTO DATA(lv_node).
-        DATA(lv_id) = CONV agr_hier-object_id( lv_node ).
-        SELECT SINGLE p~object_id FROM agr_hier AS h
-          INNER JOIN agr_hier AS p ON p~agr_name = h~agr_name AND p~object_id = h~parent_id
-          WHERE h~agr_name = @p_role AND h~object_id = @lv_id AND p~report = 'CAT_PROVIDER'
-          INTO @DATA(lv_parent).
-        IF sy-subrc <> 0.
-          APPEND lv_node TO rt.
-        ENDIF.
-      ENDLOOP.
+      APPEND LINES OF own_nodes( ls_job-hash ) TO rt.
+    ENDLOOP.
+  ENDMETHOD.
+
+
+  METHOD own_nodes.
+    LOOP AT service_nodes( i_hash ) INTO DATA(lv_node).
+      DATA(lv_id) = CONV agr_hier-object_id( lv_node ).
+      SELECT SINGLE p~object_id FROM agr_hier AS h
+        INNER JOIN agr_hier AS p ON p~agr_name = h~agr_name AND p~object_id = h~parent_id
+        WHERE h~agr_name = @p_role AND h~object_id = @lv_id AND p~report = 'CAT_PROVIDER'
+        INTO @DATA(lv_parent).
+      IF sy-subrc <> 0.
+        APPEND lv_node TO rt.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+
+  METHOD dead_jobs.
+    " a deleted job catalog keeps its hash (USOBHASH), so its menu entry is still recognised. The
+    " input does not name it any more (e.g. one repository of a project uninstalled). A role of
+    " another origin is left alone: its entries belong to the role administration
+    CHECK role_exists( ) = abap_true AND role_by_deployer( ) = abap_true.
+    DATA(lv_pattern) = |OT{ 'SERVICE' WIDTH = 20 }%|.
+    SELECT url FROM agr_buffi WHERE agr_name = @p_role AND url LIKE @lv_pattern INTO TABLE @DATA(lt_urls).
+    LOOP AT lt_urls INTO DATA(ls_url).
+      DATA(ls_job) = VALUE ty_job( hash = ls_url-url+22(30) ).
+      SELECT SINGLE obj_name FROM usobhash
+        WHERE name = @ls_job-hash AND type = 'HT' AND pgmid = 'R3TR' AND object = 'SAJC'
+        INTO @ls_job-name.
+      CHECK sy-subrc = 0 AND NOT line_exists( rt[ name = ls_job-name ] ).
+      CHECK tadir_exists( i_object = 'SAJC' i_name = ls_job-name ) = abap_false.
+      CHECK own_nodes( ls_job-hash ) IS NOT INITIAL.
+      APPEND ls_job TO rt.
     ENDLOOP.
   ENDMETHOD.
 
@@ -1952,17 +1995,21 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA(lv_record) = role_rec( abap_true ).
     DATA(lt_dupes) = duplicate_nodes( ).
     DATA(lt_jobs) = missing_jobs( ).
+    DATA(lt_dead) = dead_jobs( ).
     IF i_test = abap_true.
-      r = |Role { p_role }: create if missing, | &&
-          COND string( WHEN lt_missing IS NOT INITIAL
-                       THEN |catalog(s) { concat_lines_of( table = lt_missing sep = `, ` ) } into the menu|
-                       ELSE |catalog(s) { concat_lines_of( table = menu_catalogs( ) sep = `, ` ) } in the menu | &&
+      r = |Role { p_role }: create if missing| &&
+          COND string( WHEN ms_content-catalogs IS INITIAL THEN ``
+                       WHEN lt_missing IS NOT INITIAL
+                       THEN |, catalog(s) { concat_lines_of( table = lt_missing sep = `, ` ) } into the menu|
+                       ELSE |, catalog(s) { concat_lines_of( table = menu_catalogs( ) sep = `, ` ) } in the menu | &&
                             |calculated again| ) &&
           COND string( WHEN lt_dupes IS NOT INITIAL
                        THEN |, { lines( lt_dupes ) } technical catalog node(s) next to business catalog | &&
                             |{ p_bcat } removed| ) &&
           COND string( WHEN lt_jobs IS NOT INITIAL
                        THEN |, job catalog(s) { job_names( lt_jobs ) } into the menu| ) &&
+          COND string( WHEN lt_dead IS NOT INITIAL
+                       THEN |, deleted job catalog(s) { job_names( lt_dead ) } out of the menu| ) &&
           |, SU24 authorizations merged (no *)| &&
           COND string( WHEN role_exists( ) = abap_true AND role_lacks( ) IS NOT INITIAL
                        THEN |, missing: { concat_lines_of( table = role_lacks( ) sep = `, ` ) }| ) &&
@@ -1991,6 +2038,8 @@ CLASS lcl_deployer IMPLEMENTATION.
         RETURN.
       ENDIF.
       DATA(lv_text) = COND string( WHEN p_rolds IS NOT INITIAL THEN condense( p_rolds )
+                                   WHEN ms_content-catalogs IS INITIAL
+                                   THEN |Application jobs: { job_names( content_jobs( ) ) }|
                                    ELSE |Launchpad apps: { concat_lines_of( table = VALUE string_table(
                                           FOR ls_c IN ms_content-catalogs ( ls_c-id ) ) sep = `, ` ) }| ).
       CALL FUNCTION 'PRGN_RFC_CREATE_AGR_MULTIPLE'
@@ -2028,7 +2077,8 @@ CLASS lcl_deployer IMPLEMENTATION.
     " catalogs into the menu; for catalogs already there the apps are calculated again (an earlier
     " run may have added the catalog before the application index or SU24 existed)
     DATA(lt_nodes) = menu_nodes( menu_catalogs( ) ).
-    IF lt_missing IS NOT INITIAL OR lt_nodes IS NOT INITIAL OR lt_dupes IS NOT INITIAL OR lt_jobs IS NOT INITIAL.
+    IF lt_missing IS NOT INITIAL OR lt_nodes IS NOT INITIAL OR lt_dupes IS NOT INITIAL OR lt_jobs IS NOT INITIAL
+    OR lt_dead IS NOT INITIAL.
       cl_pfcg_menu_modify=>retrieve_for_update( EXPORTING iv_role   = p_role
                                                 IMPORTING er_role   = DATA(lo_menu)
                                                           et_return = lt_return ).
@@ -2043,6 +2093,15 @@ CLASS lcl_deployer IMPLEMENTATION.
                                    IMPORTING et_return    = DATA(lt_delete) ).
         APPEND LINES OF VALUE bapirettab( FOR ls_d IN lt_delete WHERE ( type = 'E' OR type = 'A' ) ( ls_d ) )
           TO lt_return.
+      ENDLOOP.
+      " job catalogs deleted meanwhile
+      LOOP AT lt_dead INTO DATA(ls_dead).
+        LOOP AT own_nodes( ls_dead-hash ) INTO DATA(lv_dead_node).
+          lo_menu->menu_delete_node( EXPORTING iv_object_id = CONV #( lv_dead_node )
+                                     IMPORTING et_return    = lt_delete ).
+          APPEND LINES OF VALUE bapirettab( FOR ls_dd IN lt_delete WHERE ( type = 'E' OR type = 'A' ) ( ls_dd ) )
+            TO lt_return.
+        ENDLOOP.
       ENDLOOP.
       LOOP AT lt_nodes INTO DATA(lv_node).
         lo_menu->update_appl_for_group( EXPORTING iv_object_id      = CONV #( lv_node )
@@ -2101,17 +2160,22 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA(lt_still_missing) = role_missing_catalogs( ).
     DATA(lt_still_dupes)   = duplicate_nodes( ).
     DATA(lt_still_jobs)    = missing_jobs( ).
+    DATA(lt_still_dead)    = dead_jobs( ).
+    DATA(lv_in_menu) = concat_lines_of( sep = ` and ` table = VALUE string_table(
+      ( LINES OF COND #( WHEN ms_content-catalogs IS NOT INITIAL
+                         THEN VALUE string_table( ( |catalog(s) { concat_lines_of( table = menu_catalogs( ) sep = `, ` ) }| ) ) ) )
+      ( LINES OF COND #( WHEN content_jobs( ) IS NOT INITIAL
+                         THEN VALUE string_table( ( |job catalog(s) { job_names( content_jobs( ) ) }| ) ) ) ) ) ).
     SELECT SINGLE profile FROM agr_1016 WHERE agr_name = @p_role INTO @DATA(lv_profile).
     DATA(lv_has_profile) = xsdbool( sy-subrc = 0 ).
     SELECT COUNT(*) FROM agr_1251 WHERE agr_name = @p_role AND deleted = @space INTO @DATA(lv_values).
     DATA(lt_open) = open_fields( ).
     DATA(lt_still_lacks) = role_lacks( ).
     r = COND #( WHEN lt_still_missing IS INITIAL AND lt_still_dupes IS INITIAL AND lv_has_profile = abap_true
-                 AND lt_still_lacks IS INITIAL AND lt_still_jobs IS INITIAL
-                  THEN |Role { p_role }: catalog(s) { concat_lines_of( table = menu_catalogs( ) sep = `, ` ) }| &&
-                       COND string( WHEN content_jobs( ) IS NOT INITIAL
-                                    THEN | and job catalog(s) { job_names( content_jobs( ) ) }| ) &&
-                       | in the menu, { lv_values } authorization value(s)| &&
+                 AND lt_still_lacks IS INITIAL AND lt_still_jobs IS INITIAL AND lt_still_dead IS INITIAL
+                  THEN |Role { p_role }: { lv_in_menu } in the menu, { lv_values } authorization value(s)| &&
+                       COND string( WHEN lt_dead IS NOT INITIAL
+                                    THEN |, deleted job catalog(s) { job_names( lt_dead ) } removed| ) &&
                        COND string( WHEN lt_open IS INITIAL AND lv_generate_rc = 0
                                     THEN |, profile { lv_profile } generated|
                                     WHEN lt_open IS INITIAL
@@ -2123,7 +2187,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                        delete_jobs( )
                 ELSE fail( |ERROR: role { p_role } incomplete (catalogs missing: | &&
                      |{ concat_lines_of( table = lt_still_missing sep = `, ` ) }; job catalogs missing: | &&
-                     |{ job_names( lt_still_jobs ) }; SU24 not covered: | &&
+                     |{ job_names( lt_still_jobs ) }; deleted job catalogs still there: { job_names( lt_still_dead ) }; | &&
+                     |SU24 not covered: | &&
                      |{ concat_lines_of( table = lt_still_lacks sep = `, ` ) }; technical catalog node(s) next to | &&
                      |{ p_bcat }: { lines( lt_still_dupes ) }; profile: { lv_profile }; | &&
                      |generation rc { lv_generate_rc }){ return_errors( lt_return ) }| ) ).
@@ -2673,7 +2738,9 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `the business catalog (its references point to the technical catalog). The job catalogs ` &&
                                 `of the input that exist in the system go into the menu too (R3TR SAJC): that brings ` &&
                                 `S_START for the job and its SU24 values, so users of the role can schedule it under ` &&
-                                `their own user; one that proposes delete (06) is named in the result. Authorizations ` &&
+                                `their own user; one that proposes delete (06) is named in the result. Without a technical ` &&
+                                `catalog the role holds the job catalogs only. Entries of job catalogs deleted from the ` &&
+                                `system leave the menu of a role this report created. Authorizations ` &&
                                 `from the SU24 default values merged with the existing ones (values maintained in ` &&
                                 `PFCG stay), no * added - fields without a default value stay open (ROLE_OPEN); an ` &&
                                 `open field that has an SU24 value now (SU24_UPDATE) is filled by the next merge, as is an ` &&
@@ -2688,7 +2755,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `until then a new role grants nothing and an existing one keeps its old profile.`
       WHEN 'ROLE_MISSING'  THEN `Hint only: the role does not exist and "create if missing" is off - create it in PFCG ` &&
                                 `or switch the option on.`
-      WHEN 'ROLE_WAITING'  THEN `Hint only: the technical catalog does not exist yet; the role takes it when it ` &&
+      WHEN 'ROLE_WAITING'  THEN `Hint only: the technical catalog (without one: the job catalog) does not exist yet; ` &&
+                                `the role takes it when it ` &&
                                 `exists (step Developer, then run again).`
       WHEN 'ROLE_FOREIGN'  THEN `Hint only: P_ROLE is an SAP role (SAP_*, SAP namespace). It is never changed - copy ` &&
                                 `it to the customer namespace and enter the copy as P_ROLE.`
