@@ -484,6 +484,10 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
                              RETURNING VALUE(rt) TYPE string_table.
     METHODS menu_catalogs RETURNING VALUE(rt) TYPE string_table.
     METHODS duplicate_nodes RETURNING VALUE(rt) TYPE string_table.
+    " tiles and target mappings of a technical catalog a cross-client P_BCAT does not reference
+    METHODS bcat_lacks IMPORTING i_catalog TYPE csequence RETURNING VALUE(rt) TYPE string_table.
+    " technical catalogs that stay in the menu next to a cross-client P_BCAT
+    METHODS kept_catalogs RETURNING VALUE(rt) TYPE string_table.
     METHODS menu_outdated RETURNING VALUE(r) TYPE string.
     " with open fields (no new profile, so no time stamp): services the catalog nodes gained or lost
     METHODS menu_differs RETURNING VALUE(r) TYPE string.
@@ -1106,9 +1110,15 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA(lv_page) = |X-SAP-UI2-CATALOGPAGE:{ p_bcat }|.
     SELECT SINGLE @abap_true FROM /ui2/pb_c_page WHERE id = @lv_page INTO @DATA(lv_conf).
     IF sy-subrc = 0.
+      DATA(lv_lacks) = 0.
+      LOOP AT content_catalogs( ) INTO DATA(lv_catalog).
+        lv_lacks += lines( bcat_lacks( lv_catalog ) ).
+      ENDLOOP.
       add( i_category = 'BCAT_FOREIGN' i_object = 'UIAC' i_name = p_bcat i_follow = abap_true
            i_info = |Business catalog { p_bcat } is cross-client (configuration) - not changed. | &&
-                    |Add the apps of the technical catalog(s) in /UI2/FLPCM_CONF| ).
+                    |Add the apps of the technical catalog(s) in /UI2/FLPCM_CONF| &&
+                    COND string( WHEN lv_lacks > 0
+                                 THEN | ({ lv_lacks } reference(s) missing; a technical catalog in the role stays until then)| ) ).
       RETURN.
     ENDIF.
     SELECT SINGLE @abap_true FROM /ui2/pb_c_pagem WHERE id = @lv_page INTO @DATA(lv_exists).
@@ -1812,7 +1822,8 @@ CLASS lcl_deployer IMPLEMENTATION.
 
   METHOD menu_catalogs.
     " the catalogs the menu of P_ROLE holds: the business catalog, else the technical catalogs
-    rt = COND #( WHEN use_bcat( ) = abap_true THEN VALUE #( ( CONV string( p_bcat ) ) )
+    rt = COND #( WHEN use_bcat( ) = abap_true
+                   THEN VALUE #( ( CONV string( p_bcat ) ) ( LINES OF kept_catalogs( ) ) )
                  ELSE content_catalogs( ) ).
   ENDMETHOD.
 
@@ -1912,7 +1923,46 @@ CLASS lcl_deployer IMPLEMENTATION.
   METHOD duplicate_nodes.
     " technical catalog nodes next to the business catalog: every app would show twice
     CHECK use_bcat( ) = abap_true.
-    rt = menu_nodes( content_catalogs( ) ).
+    DATA(lt_kept) = kept_catalogs( ).
+    rt = menu_nodes( VALUE #( FOR lv_cat IN content_catalogs( )
+                              ( LINES OF COND #( WHEN NOT line_exists( lt_kept[ table_line = lv_cat ] )
+                                                 THEN VALUE string_table( ( lv_cat ) ) ) ) ) ).
+  ENDMETHOD.
+
+
+  METHOD bcat_lacks.
+    " only a cross-client business catalog: a local one is filled before the role takes it
+    DATA(lv_page) = |X-SAP-UI2-CATALOGPAGE:{ p_bcat }|.
+    DATA(lv_tech) = |X-SAP-UI2-CATALOGPAGE:{ i_catalog }|.
+    CHECK p_bcat IS NOT INITIAL.
+    SELECT SINGLE @abap_true FROM /ui2/pb_c_page WHERE id = @lv_page INTO @DATA(lv_conf).
+    CHECK lv_conf = abap_true.
+    SELECT id FROM /ui2/pb_c_chip WHERE parentid = @lv_tech INTO TABLE @DATA(lt_tech).
+    SELECT referencechipid FROM /ui2/pb_c_chip WHERE parentid = @lv_page INTO TABLE @DATA(lt_refs).
+    SELECT referencechipid FROM /ui2/pb_c_chipm WHERE parentid = @lv_page APPENDING TABLE @lt_refs.
+    LOOP AT lt_tech INTO DATA(ls_tech).
+      IF NOT line_exists( lt_refs[ referencechipid = ls_tech-id ] ).
+        APPEND CONV string( ls_tech-id ) TO rt.
+      ENDIF.
+    ENDLOOP.
+    " test run: an app that step Developer of this run creates is not in the business catalog either
+    CHECK p_test = abap_true.
+    LOOP AT mt_rows INTO DATA(ls_row) WHERE category = 'LP_APP'.
+      IF app_of( ls_row-obj_name )-catalog = i_catalog.
+        APPEND CONV string( ls_row-obj_name ) TO rt.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+
+  METHOD kept_catalogs.
+    " this report does not fill a cross-client business catalog: while it lacks an app of a technical
+    " catalog, that catalog stays in the menu if it is there - else the role would lose the app
+    LOOP AT content_catalogs( ) INTO DATA(lv_catalog).
+      IF bcat_lacks( lv_catalog ) IS NOT INITIAL AND menu_nodes( VALUE #( ( lv_catalog ) ) ) IS NOT INITIAL.
+        APPEND lv_catalog TO rt.
+      ENDIF.
+    ENDLOOP.
   ENDMETHOD.
 
 
@@ -4197,6 +4247,10 @@ CLASS ltc_launchpad DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SH
     METHODS bcat_local_replaces_catalog FOR TESTING.
     METHODS bcat_cross_client_not_filled FOR TESTING.
     METHODS bcat_cross_client_uninstall FOR TESTING.
+    METHODS bcat_cross_client_lacks_app FOR TESTING.
+    METHODS bcat_cross_client_has_app FOR TESTING.
+    METHODS bcat_cross_client_new_role FOR TESTING.
+    METHODS bcat_cross_client_new_app FOR TESTING.
     METHODS menu_node_exact_catalog FOR TESTING.
     METHODS menu_up_to_date FOR TESTING.
     METHODS menu_older_than_app FOR TESTING.
@@ -4452,6 +4506,47 @@ CLASS ltc_launchpad IMPLEMENTATION.
     mo_cut->detect_uninstall_bcat( ).
     cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `BCAT_FOREIGN` ).
     cl_abap_unit_assert=>assert_initial( mo_cut->mt_rows[ 1 ]-action ).
+  ENDMETHOD.
+
+  METHOD bcat_cross_client_lacks_app.
+    " nobody fills this business catalog: without the technical catalog the role would lose the app
+    given_bcat_cross_client( ).
+    given_chip( ).
+    given_menu( c_tech ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->duplicate_nodes( ) ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->menu_catalogs( )
+                                        exp = VALUE string_table( ( `ZTEST_BC` ) ( c_tech ) ) ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->role_missing_catalogs( )
+                                        exp = VALUE string_table( ( `ZTEST_BC` ) ) ).
+    mo_cut->detect_bcat( ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*1 reference(s) missing*` ).
+  ENDMETHOD.
+
+  METHOD bcat_cross_client_has_app.
+    given_bcat_cross_client( ).
+    given_chip( ).
+    given_menu( c_tech ).
+    given_reference( i_catalog = 'ZTEST_BC' i_id = c_chip ).
+    cl_abap_unit_assert=>assert_equals( act = lines( mo_cut->duplicate_nodes( ) ) exp = 1 ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->menu_catalogs( ) exp = VALUE string_table( ( `ZTEST_BC` ) ) ).
+  ENDMETHOD.
+
+  METHOD bcat_cross_client_new_role.
+    " the technical catalog stays in a role, it is not added to one
+    given_bcat_cross_client( ).
+    given_chip( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->menu_catalogs( ) exp = VALUE string_table( ( `ZTEST_BC` ) ) ).
+  ENDMETHOD.
+
+  METHOD bcat_cross_client_new_app.
+    " a test run knows the app that the real run creates before the role
+    given_bcat_cross_client( ).
+    given_chip( ).
+    given_reference( i_catalog = 'ZTEST_BC' i_id = c_chip ).
+    given_menu( c_tech ).
+    p_test = abap_true.
+    mo_cut->mt_rows = VALUE #( ( category = 'LP_APP' object = 'UIAD' obj_name = 'ZObject-manage' ) ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->duplicate_nodes( ) ).
   ENDMETHOD.
 
   METHOD menu_node_exact_catalog.
