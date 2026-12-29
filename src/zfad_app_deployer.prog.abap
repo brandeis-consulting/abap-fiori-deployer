@@ -106,7 +106,7 @@ REPORT zfad_app_deployer.
 *&                from SU24 merged (no *), profile generated, recorded in
 *&                P_RLTRK
 *&  ROLE_OPEN     hint: fields without a default value stay open (no *);
-*&                PFCG generates no profile until they are maintained
+*&                no profile is generated until they are maintained
 *&  ROLE_SURPLUS  hint: the role holds values SU24 no longer proposes
 *&                (no merge for this reason alone)
 *&  ROLE_STALE    hint: the active profile does not match the role
@@ -2064,14 +2064,15 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD profile_state.
-    " PFCG generates no profile while a field is open (SUPRN_DARK_MANIPULATE_PROFILE, OPEN_AUTHS):
-    " an older profile stays active with its old values, also with those SU24 no longer proposes
+    " in the background SAP generates no profile while a field is open (SUPRN_DARK_MANIPULATE_PROFILE,
+    " OPEN_AUTHS): the older one stays active, also with values SU24 no longer proposes. By hand PFCG
+    " asks and generates with ' ' as the value, so the active profile can also have empty names
     DATA(lv_profile) = CONV usr10-profn( active_profile( ) ).
     SELECT SINGLE modda FROM usr10 WHERE profn = @lv_profile AND aktps = 'A' INTO @DATA(lv_date).
     r = COND #( WHEN lv_profile IS INITIAL
                   THEN `no profile generated yet, the role grants nothing`
-                ELSE |profile { lv_profile } of { lv_date DATE = ISO } stays active with its old values| ) &&
-        ` until the fields are maintained and the profile is generated in PFCG`.
+                ELSE |profile { lv_profile } of { lv_date DATE = ISO } stays active unchanged| ) &&
+        ` until you maintain the fields and generate the profile in PFCG`.
   ENDMETHOD.
 
 
@@ -2233,7 +2234,7 @@ CLASS lcl_deployer IMPLEMENTATION.
           COND string( WHEN role_exists( ) = abap_true AND lost_values( ) IS NOT INITIAL
                        THEN |, dropped (SU24 no longer proposes them): | &&
                             |{ concat_lines_of( table = lost_values( ) sep = `, ` ) }| ) &&
-          |, generate profile (PFCG does so only without open fields){ lv_record }{ delete_jobs( ) }|.
+          |, generate profile (only without open fields){ lv_record }{ delete_jobs( ) }|.
       RETURN.
     ENDIF.
     DATA lt_return TYPE bapirettab.
@@ -3000,8 +3001,10 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `start the apps and jobs. Reversible: uninstall step Basis (or PFCG).`
       WHEN 'ROLE_OPEN'     THEN `Hint only: the role has fields without a value (SU24 has no default value, e.g. ` &&
                                 `which processes a monitoring app shows). Nothing is filled with * - maintain them ` &&
-                                `in PFCG and generate the profile there: PFCG generates none while a field is open, so ` &&
-                                `until then a new role grants nothing and an existing one keeps its old profile.`
+                                `in PFCG first, then generate the profile there. This report generates none while a field is ` &&
+                                `open: a new role grants nothing until then, an existing one keeps its old profile. PFCG ` &&
+                                `itself asks and then generates with empty values: the users see empty lists, without an ` &&
+                                `error. Users with SAP_ALL need no profile of this role, only its menu (the tiles).`
       WHEN 'ROLE_SURPLUS'  THEN `Hint only: the role holds standard values that SU24 of its applications no longer ` &&
                                 `proposes, e.g. * or delete (06) removed in SU24. They stay until the authorizations ` &&
                                 `are merged again: that takes them away from the users, so the deployer does not do it ` &&
