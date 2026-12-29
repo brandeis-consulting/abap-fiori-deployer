@@ -92,7 +92,8 @@ REPORT zfad_app_deployer.
 *&  SU24_MISSING  no SU24 values yet: written (CL_SU2X_API), recorded in
 *&                P_TRKORR
 *&  SU24_UPDATE   SU24 lacks objects or values of the input: added;
-*&                nothing is removed or replaced
+*&                nothing is removed or replaced. Also: the values are in
+*&                no request (written by a version before 0.3): recorded
 *&  SU24_DIFFERS  hint: values in SU24 the input does not propose, or
 *&                another check indicator: stays as it is
 *&  Basis
@@ -443,6 +444,21 @@ CLASS lcl_deployer DEFINITION FINAL.
     " a stored value (*, single value, pattern or interval) covers the value
     CLASS-METHODS covers IMPORTING i_low TYPE csequence i_high TYPE csequence i_value TYPE csequence
                          RETURNING VALUE(r) TYPE abap_bool.
+    " SU24 values travel as R3TR SUSK (hash and type, no package of its own). CL_SU2X_API records them only
+    " when it runs as transaction SU24, and given a request instead of a task it creates a new request. So
+    " they are recorded here with the CTS API that class calls, and read back. Returns the text for the row
+    METHODS su24_record IMPORTING i_object TYPE trobjtype i_name TYPE csequence i_susk TYPE csequence
+                                  i_test TYPE abap_bool
+                        EXPORTING e_failed TYPE abap_bool
+                        RETURNING VALUE(r) TYPE string.
+    METHODS su24_in_request IMPORTING i_susk TYPE csequence RETURNING VALUE(r) TYPE abap_bool.
+    " the values are in no open request, and changed after the last release that contained them
+    METHODS su24_unrecorded IMPORTING i_object TYPE trobjtype i_name TYPE csequence
+                                      i_hash TYPE usobhash-name i_type TYPE usobhash-type
+                            RETURNING VALUE(r) TYPE abap_bool.
+    " package of the SU24 values if it records no changes (then they are not recorded either)
+    METHODS su24_local IMPORTING i_object TYPE trobjtype i_name TYPE csequence i_susk TYPE csequence
+                       RETURNING VALUE(r) TYPE devclass.
     " SU24 of the application proposes the authorization object (check indicator Y)
     " values of P_ROLE that SU24 no longer proposes: the next merge drops them. I_INPUT_ONLY: only
     " authorization objects the input names
@@ -501,6 +517,9 @@ CLASS lcl_deployer DEFINITION FINAL.
     METHODS role_rec IMPORTING i_test TYPE abap_bool RETURNING VALUE(r) TYPE string.
     METHODS rec IMPORTING i_object TYPE trobjtype i_name TYPE csequence i_default TYPE csequence OPTIONAL
                           i_test TYPE abap_bool DEFAULT abap_false RETURNING VALUE(r) TYPE string.
+    " package of the object (or the one it will get) if it records no changes, else empty
+    METHODS local_package IMPORTING i_object TYPE trobjtype i_name TYPE csequence i_default TYPE csequence OPTIONAL
+                          RETURNING VALUE(r) TYPE devclass.
     METHODS request IMPORTING i_object TYPE trobjtype i_name TYPE csequence i_default TYPE csequence OPTIONAL
                     RETURNING VALUE(r) TYPE trkorr.
     METHODS tadir_exists IMPORTING i_object TYPE trobjtype i_name TYPE csequence RETURNING VALUE(r) TYPE abap_bool.
@@ -836,6 +855,11 @@ CLASS lcl_deployer IMPLEMENTATION.
           add( i_category = 'SU24_UPDATE' i_object = lv_object i_name = ls_su24-name
                i_info = |SU24 lacks default values of the input: { concat_lines_of( table = lt_add sep = `, ` ) }|
                i_action = `Add missing SU24 values (SU24 API)` ).
+        ELSEIF su24_unrecorded( i_object = lv_object i_name = ls_su24-name
+                                i_hash = ls_hash-name i_type = ls_hash-type ) = abap_true.
+          add( i_category = 'SU24_UPDATE' i_object = lv_object i_name = ls_su24-name
+               i_info = `SU24 values complete, but their last change is in no request: they do not reach the next system`
+               i_action = `Record the SU24 values in P_TRKORR (CTS API), no value changes` ).
         ENDIF.
         IF lt_hint IS NOT INITIAL.
           " the row holds 255 characters: the first values by name, the rest as a number
@@ -1371,19 +1395,33 @@ CLASS lcl_deployer IMPLEMENTATION.
                 IMPORTING et_x    = lr_x->*
                           et_t    = lr_t->*
                           et_add  = DATA(lt_add) ).
-    DATA(lv_sush) = |{ ls_hash-name }{ ls_hash-type }|.
-    " a new SU24 hash (SUSH) lands in the package of its application object (e.g. G4BA)
-    SELECT SINGLE devclass FROM tadir WHERE pgmid = 'R3TR' AND object = @i_object AND obj_name = @i_name
-      INTO @DATA(lv_app_package).
-    DATA(lv_su24_request) = request( i_object = 'SUSH' i_name = lv_sush i_default = lv_app_package ).
-    IF i_test = abap_true.
-      r = |Add { concat_lines_of( table = lt_add sep = `, ` ) } for hash { ls_hash-name } | &&
-          |(SU24 API), { rec( i_object = 'SUSH' i_name = lv_sush i_default = lv_app_package i_test = abap_true ) }|.
+    DATA(lv_susk) = |{ ls_hash-name }{ ls_hash-type }|.
+    " complete already: only the recording is missing (SU24_UPDATE)
+    DATA(lv_complete) = xsdbool( lt_add IS INITIAL AND lr_x->* IS NOT INITIAL ).
+    DATA(lv_what) = COND string( WHEN lv_complete = abap_true THEN |SU24 values of hash { ls_hash-name } unchanged|
+                                 WHEN i_test = abap_true
+                                   THEN |Add { concat_lines_of( table = lt_add sep = `, ` ) } for hash { ls_hash-name } (SU24 API)|
+                                 ELSE |Added: { concat_lines_of( table = lt_add sep = `, ` ) }| ).
+    " first the request, then the values, as SAP's SU24 does: without an entry nothing is written
+    DATA lv_failed TYPE abap_bool.
+    DATA(lv_record) = su24_record( EXPORTING i_object = i_object i_name = i_name i_susk = lv_susk i_test = i_test
+                                   IMPORTING e_failed = lv_failed ).
+    IF lv_failed = abap_true.
+      r = fail( |ERROR: SU24 not changed - { lv_record }| ).
+      RETURN.
+    ELSEIF i_test = abap_true.
+      r = |{ lv_what }, { lv_record }|.
+      RETURN.
+    ELSEIF lv_complete = abap_true.
+      r = |{ lv_what }, { lv_record }|.
+      IF p_trkorr IS INITIAL.
+        r = fail( |ERROR: { r }| ).
+      ENDIF.
       RETURN.
     ENDIF.
 
     TRY.
-        DATA(lo_api) = NEW cl_su2x_api( id_silent = abap_true id_trkorr_su24 = lv_su24_request ).
+        DATA(lo_api) = NEW cl_su2x_api( id_silent = abap_true id_trkorr_su24 = space ).
         DATA(lt_appl) = VALUE usobkey_t( ( name = ls_hash-name type = ls_hash-type ) ).
         " replace: lr_x/lr_t hold the complete target state, all stored entries included. The merge mode
         " drops an application whose check flags stay the same (only default values change)
@@ -1392,9 +1430,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                                    ir_t_usobt_c = lr_t
                                    id_chg_mode  = 'R' ).
         DATA lt_log TYPE bapiret2_t.
-        DATA(lv_rc) = lo_api->su2x_write_buffer_to_db( EXPORTING id_trkorr = lv_su24_request
-                                                                 id_area   = 'SU24'
-                                                       IMPORTING et_log    = lt_log ).
+        DATA(lv_rc) = lo_api->su2x_write_buffer_to_db( EXPORTING id_area = 'SU24'
+                                                       IMPORTING et_log  = lt_log ).
         COMMIT WORK.
         DATA(lv_messages) = ``.
         LOOP AT lt_log INTO DATA(ls_log) WHERE type CA 'EAX'.
@@ -1407,8 +1444,7 @@ CLASS lcl_deployer IMPLEMENTATION.
         r = COND #( WHEN lv_written = abap_true AND lt_still IS NOT INITIAL
                       THEN fail( |ERROR: SU24 still lacks: { concat_lines_of( table = lt_still sep = `, ` ) }:{ lv_messages }| )
                     WHEN lv_written = abap_true
-                      THEN |Added: { concat_lines_of( table = lt_add sep = `, ` ) }, | &&
-                           |{ rec( i_object = 'SUSH' i_name = lv_sush i_default = lv_app_package ) }|
+                      THEN |{ lv_what }, { lv_record }|
                     ELSE fail( |ERROR: SU24 API returned { lv_rc }:{ lv_messages }| ) ).
       CATCH cx_root INTO DATA(lx_error).
         r = fail( |ERROR: { lx_error->get_text( ) }| ).
@@ -1454,15 +1490,21 @@ CLASS lcl_deployer IMPLEMENTATION.
       r = `Gone already`.
       RETURN.
     ENDIF.
-    DATA(lv_rec) = rec( i_object = 'SUSH' i_name = |{ ls_key-name }{ ls_key-type }| i_test = i_test ).
+    " the deletion is recorded like a change: the entry brings the empty state to the next system
+    DATA lv_failed TYPE abap_bool.
+    DATA(lv_rec) = su24_record( EXPORTING i_object = i_object i_name = i_name i_test = i_test
+                                          i_susk   = |{ ls_key-name }{ ls_key-type }|
+                                IMPORTING e_failed = lv_failed ).
+    IF lv_failed = abap_true.
+      r = fail( |ERROR: SU24 values not deleted - { lv_rec }| ).
+      RETURN.
+    ENDIF.
     IF i_test = abap_true.
       r = |Delete SU24 values of hash { ls_key-name } (SU24 API), { lv_rec }|.
       RETURN.
     ENDIF.
     TRY.
-        DATA(lo_su24) = NEW cl_su2x_api( id_silent      = abap_true
-                                         id_trkorr_su24 = request( i_object = 'SUSH'
-                                                                   i_name   = |{ ls_key-name }{ ls_key-type }| ) ).
+        DATA(lo_su24) = NEW cl_su2x_api( id_silent = abap_true id_trkorr_su24 = space ).
         DATA(lv_errors) = ``.
         LOOP AT lo_su24->su2x_delete_appl_su24( VALUE #( name = ls_key-name type = ls_key-type ) )
              INTO DATA(ls_log) WHERE type CA 'EAX'.
@@ -1504,6 +1546,89 @@ CLASS lcl_deployer IMPLEMENTATION.
 
   METHOD role_exists.
     SELECT SINGLE @abap_true FROM agr_define WHERE agr_name = @p_role INTO @r.
+  ENDMETHOD.
+
+
+  METHOD su24_record.
+    CLEAR e_failed.
+    DATA(lv_local) = su24_local( i_object = i_object i_name = i_name i_susk = i_susk ).
+    IF lv_local IS NOT INITIAL.
+      r = |not recorded (package { lv_local } records no changes)|.
+      RETURN.
+    ELSEIF p_trkorr IS INITIAL.
+      r = `not recorded (P_TRKORR is empty): run again with a workbench request`.
+      RETURN.
+    ELSEIF i_test = abap_true.
+      r = |record in { p_trkorr }|.
+      RETURN.
+    ENDIF.
+    DATA(lv_messages) = ``.
+    IF su24_in_request( i_susk ) = abap_false.
+      DATA lt_messages TYPE cts_messages.
+      DATA(lt_objects) = VALUE tredt_objects( ( pgmid = 'R3TR' object = 'SUSK' obj_name = i_susk ) ).
+      " finds or creates the task of the user in the request; no dialog, commits itself
+      CALL FUNCTION 'CTS_WBO_API_INSERT_OBJECTS'
+        EXPORTING
+          recording_entries = VALUE cts_recording_entries( )
+          trkorr            = p_trkorr
+        IMPORTING
+          messages          = lt_messages
+        CHANGING
+          ct_ko200          = lt_objects.
+      LOOP AT lt_messages INTO DATA(ls_message) WHERE severity CA 'EAX'.
+        lv_messages = |{ lv_messages } { ls_message-text }|.
+      ENDLOOP.
+    ENDIF.
+    IF su24_in_request( i_susk ) = abap_true.
+      r = |recorded in { p_trkorr }|.
+    ELSE.
+      e_failed = abap_true.
+      r = |not recorded: { p_trkorr } holds no entry R3TR SUSK { i_susk }.{ lv_messages } | &&
+          `Enter an open workbench request of this client, then run again`.
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD su24_in_request.
+    " only an open request (D, L): an entry of a released one holds the values of its release
+    DATA(lv_name) = CONV trobj_name( i_susk ).
+    SELECT SINGLE @abap_true FROM e071 AS o INNER JOIN e070 AS h ON h~trkorr = o~trkorr
+      WHERE ( h~trkorr = @p_trkorr OR h~strkorr = @p_trkorr ) AND h~trstatus IN ('D', 'L')
+        AND o~pgmid = 'R3TR' AND o~object = 'SUSK' AND o~obj_name = @lv_name
+      INTO @r.
+  ENDMETHOD.
+
+
+  METHOD su24_unrecorded.
+    DATA(lv_name) = CONV trobj_name( |{ i_hash }{ i_type }| ).
+    CHECK su24_local( i_object = i_object i_name = i_name i_susk = lv_name ) IS INITIAL.
+    " a transport of copies (T) goes to a test system only
+    SELECT h~trstatus, h~as4date, h~as4time FROM e071 AS o INNER JOIN e070 AS h ON h~trkorr = o~trkorr
+      WHERE o~pgmid = 'R3TR' AND o~object = 'SUSK' AND o~obj_name = @lv_name AND h~trfunction <> 'T'
+      INTO TABLE @DATA(lt_requests).
+    SELECT moddate, modtime FROM usobx_c WHERE name = @i_hash AND type = @i_type
+      INTO TABLE @DATA(lt_changes).
+    SELECT moddate, modtime FROM usobt_c WHERE name = @i_hash AND type = @i_type
+      APPENDING TABLE @lt_changes.
+    SORT lt_changes BY moddate DESCENDING modtime DESCENDING.
+    READ TABLE lt_changes INDEX 1 INTO DATA(ls_change).
+    LOOP AT lt_requests INTO DATA(ls_request).
+      " open (D, L): the release exports the values as they are then
+      IF ls_request-trstatus CA 'DL' OR ls_request-as4date > ls_change-moddate
+         OR ( ls_request-as4date = ls_change-moddate AND ls_request-as4time >= ls_change-modtime ).
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+    r = abap_true.
+  ENDMETHOD.
+
+
+  METHOD su24_local.
+    " the hash (SUSH) lies in the package of its application object (e.g. G4BA); a job catalog has none
+    DATA(lv_name) = CONV sobj_name( i_name ).
+    SELECT SINGLE devclass FROM tadir WHERE pgmid = 'R3TR' AND object = @i_object AND obj_name = @lv_name
+      INTO @DATA(lv_package).
+    r = local_package( i_object = 'SUSH' i_name = i_susk i_default = lv_package ).
   ENDMETHOD.
 
 
@@ -2959,42 +3084,37 @@ CLASS lcl_deployer IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD request.
-    " the request for an API call: none for an object whose package records no changes (local
-    " object) - an entry in P_TRKORR would block its release ("Local object is edited without a request")
+  METHOD local_package.
     DATA(lv_name) = CONV sobj_name( i_name ).
     SELECT SINGLE devclass FROM tadir WHERE pgmid = 'R3TR' AND object = @i_object AND obj_name = @lv_name
       INTO @DATA(lv_package).
     IF sy-subrc <> 0.
       lv_package = i_default.
     ENDIF.
-    IF lv_package IS NOT INITIAL.
-      SELECT SINGLE korrflag FROM tdevc WHERE devclass = @lv_package INTO @DATA(lv_korrflag).
-      IF sy-subrc = 0 AND lv_korrflag IS INITIAL.
-        RETURN.
-      ENDIF.
+    CHECK lv_package IS NOT INITIAL.
+    SELECT SINGLE korrflag FROM tdevc WHERE devclass = @lv_package INTO @DATA(lv_korrflag).
+    IF sy-subrc = 0 AND lv_korrflag IS INITIAL.
+      r = lv_package.
     ENDIF.
-    r = p_trkorr.
+  ENDMETHOD.
+
+
+  METHOD request.
+    " the request for an API call: none for an object whose package records no changes (local
+    " object) - an entry in P_TRKORR would block its release ("Local object is edited without a request")
+    IF local_package( i_object = i_object i_name = i_name i_default = i_default ) IS INITIAL.
+      r = p_trkorr.
+    ENDIF.
   ENDMETHOD.
 
 
   METHOD rec.
     " whether the change goes into the request: only if the package of the object (or the package it
     " will get) records changes - otherwise the APIs change the object without recording it
-    DATA(lv_name) = CONV sobj_name( i_name ).
-    SELECT SINGLE devclass FROM tadir WHERE pgmid = 'R3TR' AND object = @i_object AND obj_name = @lv_name
-      INTO @DATA(lv_package).
-    IF sy-subrc <> 0.
-      lv_package = i_default.
-    ENDIF.
-    IF lv_package IS NOT INITIAL.
-      SELECT SINGLE korrflag FROM tdevc WHERE devclass = @lv_package INTO @DATA(lv_korrflag).
-      IF sy-subrc = 0 AND lv_korrflag IS INITIAL.
-        r = |not recorded (package { lv_package } records no changes)|.
-        RETURN.
-      ENDIF.
-    ENDIF.
-    r = COND #( WHEN i_test = abap_true THEN |record in { p_trkorr }| ELSE |recorded in { p_trkorr }| ).
+    DATA(lv_package) = local_package( i_object = i_object i_name = i_name i_default = i_default ).
+    r = COND #( WHEN lv_package IS NOT INITIAL THEN |not recorded (package { lv_package } records no changes)|
+                WHEN i_test = abap_true THEN |record in { p_trkorr }|
+                ELSE |recorded in { p_trkorr }| ).
   ENDMETHOD.
 
 
@@ -3030,7 +3150,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `Reversible: uninstall (or SU24).`
       WHEN 'SU24_UPDATE'   THEN `Adds objects and values of the input that SU24 of the application lacks (CL_SU2X_API, ` &&
                                 `recorded in P_TRKORR). Nothing is removed or replaced: your own objects, values and check ` &&
-                                `indicators stay. A value you deleted in SU24 on purpose is added again. ` &&
+                                `indicators stay. A value you deleted in SU24 on purpose is added again. Values that are ` &&
+                                `in no request (deployer versions before 0.3 did not record them) are only recorded, not changed. ` &&
                                 `Roles take the new values with their next merge (step Basis or PFCG). Reversible: SU24.`
       WHEN 'SU24_DIFFERS'  THEN `Hint only: for an authorization object of the input, SU24 proposes values the input does not ` &&
                                 `propose (e.g. * or delete, 06), or has another check indicator. It is your own setting, ` &&
