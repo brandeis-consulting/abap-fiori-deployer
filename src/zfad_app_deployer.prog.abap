@@ -107,6 +107,8 @@ REPORT zfad_app_deployer.
 *&                P_RLTRK
 *&  ROLE_OPEN     hint: fields without a default value stay open (no *);
 *&                PFCG generates no profile until they are maintained
+*&  ROLE_SURPLUS  hint: the role holds values SU24 no longer proposes
+*&                (no merge for this reason alone)
 *&  ROLE_STALE    hint: the active profile does not match the role
 *&                (saved in PFCG without generating)
 *&  ROLE_MISSING  role missing and P_NEWROL off: not created
@@ -434,8 +436,10 @@ CLASS lcl_deployer DEFINITION FINAL.
     CLASS-METHODS covers IMPORTING i_low TYPE csequence i_high TYPE csequence i_value TYPE csequence
                          RETURNING VALUE(r) TYPE abap_bool.
     " SU24 of the application proposes the authorization object (check indicator Y)
-    " values of P_ROLE that SU24 no longer proposes: the next merge drops them
-    METHODS lost_values RETURNING VALUE(rt) TYPE string_table.
+    " values of P_ROLE that SU24 no longer proposes: the next merge drops them. I_INPUT_ONLY: only
+    " authorization objects the input names
+    METHODS lost_values IMPORTING i_input_only TYPE abap_bool DEFAULT abap_false
+                        RETURNING VALUE(rt) TYPE string_table.
     " standard values (from SU24, not changed in PFCG) of P_ROLE as object-field=value
     METHODS standard_values RETURNING VALUE(rt) TYPE string_table.
     " differences between the active profile of P_ROLE and its authorization data; empty = none
@@ -991,6 +995,15 @@ CLASS lcl_deployer IMPLEMENTATION.
                                       |{ concat_lines_of( table = lost_values( ) sep = `, ` ) }| )
            i_action = `Create/extend role (PFCG API)` ).
       RETURN.
+    ENDIF.
+    " nothing is missing, so no merge: values removed in SU24 stay in the role. Only a hint - a merge
+    " takes authorizations away from the users
+    DATA(lt_surplus) = COND string_table( WHEN lv_exists = abap_true THEN lost_values( abap_true ) ).
+    IF lt_surplus IS NOT INITIAL.
+      add( i_category = 'ROLE_SURPLUS' i_object = 'ACGR' i_name = p_role i_follow = abap_true
+           i_info = |Role { p_role } still holds values SU24 no longer proposes: | &&
+                    |{ concat_lines_of( table = lt_surplus sep = `, ` ) } - to remove them, merge the authorizations | &&
+                    |in PFCG (expert mode: read old status and merge with the new data) and generate the profile| ).
     ENDIF.
     " fields without a value get no * - the role administration maintains them (e.g. which processes)
     IF lt_open IS NOT INITIAL.
@@ -1963,6 +1976,16 @@ CLASS lcl_deployer IMPLEMENTATION.
     ENDLOOP.
     SORT lt_proposed.
     LOOP AT lt_held INTO DATA(lv_held).
+      IF i_input_only = abap_true.
+        DATA(lv_named) = abap_false.
+        LOOP AT ms_content-su24 INTO ls_su24.
+          IF line_exists( ls_su24-authorizations[ object = substring_before( val = lv_held sub = `-` ) ] ).
+            lv_named = abap_true.
+            EXIT.
+          ENDIF.
+        ENDLOOP.
+        CHECK lv_named = abap_true.
+      ENDIF.
       READ TABLE lt_proposed TRANSPORTING NO FIELDS WITH KEY table_line = lv_held BINARY SEARCH.
       CHECK sy-subrc <> 0.
       " an entry without a value: the field is open afterwards
@@ -2954,6 +2977,10 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `which processes a monitoring app shows). Nothing is filled with * - maintain them ` &&
                                 `in PFCG and generate the profile there: PFCG generates none while a field is open, so ` &&
                                 `until then a new role grants nothing and an existing one keeps its old profile.`
+      WHEN 'ROLE_SURPLUS'  THEN `Hint only: the role holds standard values that SU24 of its applications no longer ` &&
+                                `proposes, e.g. * or delete (06) removed in SU24. They stay until the authorizations ` &&
+                                `are merged again: that takes them away from the users, so the deployer does not do it ` &&
+                                `for this reason alone. Merge in PFCG and generate the profile. Values changed in PFCG are not named.`
       WHEN 'ROLE_STALE'    THEN `Hint only: users of the role work with the active profile, and it does not match the ` &&
                                 `authorization data of the role, e.g. after saving in PFCG without generating. Generate ` &&
                                 `the profile in PFCG.`
