@@ -402,6 +402,8 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
     DATA mt_out TYPE STANDARD TABLE OF ty_out WITH EMPTY KEY. " rows of the list (sorted by the user)
 
     METHODS read_input.
+    " text of the error if P_JSON is no complete JSON object, empty if it is one
+    CLASS-METHODS json_error IMPORTING i_json TYPE string RETURNING VALUE(r) TYPE string.
     METHODS step IMPORTING i_step TYPE string i_selected TYPE abap_bool.
     METHODS detect.
     METHODS detect_uninstall.
@@ -738,6 +740,11 @@ CLASS lcl_deployer IMPLEMENTATION.
   METHOD read_input.
     " JSON of a calling program, else the screen (one service binding or job catalog)
     IF p_json IS NOT INITIAL.
+      " DESERIALIZE raises nothing for broken JSON (cut off, no JSON) and returns empty content
+      mv_error = json_error( p_json ).
+      IF mv_error IS NOT INITIAL.
+        RETURN.
+      ENDIF.
       TRY.
           /ui2/cl_json=>deserialize( EXPORTING json        = p_json
                                                pretty_name = /ui2/cl_json=>pretty_mode-camel_case
@@ -778,6 +785,30 @@ CLASS lcl_deployer IMPLEMENTATION.
         APPEND VALUE #( object = `SAJC` name = to_upper( condense( p_jobc ) )
                         authorizations = VALUE #( ( object = `S_START` okflag = `X` ) ) ) TO ms_content-su24.
       ENDIF.
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD json_error.
+    DATA(lv_root) = ``.
+    TRY.
+        DATA(lo_reader) = cl_sxml_string_reader=>create( cl_abap_codepage=>convert_to( i_json ) ).
+        " the parser reports an error only where it is: read to the end
+        DO.
+          DATA(lo_node) = lo_reader->read_next_node( ).
+          IF lo_node IS INITIAL.
+            EXIT.
+          ENDIF.
+          IF lv_root IS INITIAL AND lo_node->type = if_sxml_node=>co_nt_element_open.
+            lv_root = CAST if_sxml_open_element( lo_node )->qname-name.
+          ENDIF.
+        ENDDO.
+      CATCH cx_root INTO DATA(lx_json).
+        r = |P_JSON is no valid JSON: { lx_json->get_text( ) }|.
+        RETURN.
+    ENDTRY.
+    IF lv_root <> `object`.
+      r = `P_JSON is no valid JSON: an object is expected`.
     ENDIF.
   ENDMETHOD.
 
@@ -3437,6 +3468,9 @@ CLASS ltc_rules DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
     METHODS input_app FOR TESTING.
     METHODS input_job_only FOR TESTING.
     METHODS input_json FOR TESTING.
+    METHODS input_json_broken FOR TESTING.
+    METHODS input_json_no_object FOR TESTING.
+    METHODS input_json_layout FOR TESTING.
     METHODS user_default FOR TESTING.
     METHODS sap_role FOR TESTING.
 ENDCLASS.
@@ -3543,6 +3577,37 @@ CLASS ltc_rules IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = mo_cut->ms_content-su24[ 1 ]-authorizations[ 1 ]-fields[ 1 ]-values
       exp = VALUE string_table( ( `03` ) ( `02` ) ) ).
+  ENDMETHOD.
+
+  METHOD input_json_broken.
+    " a cut off or unreadable text is an error, not a run with nothing to do
+    LOOP AT VALUE string_table( ( `{"apps":[` )
+                                ( `{"apps":[{"catalog":"A"}` )
+                                ( `{"apps":[{"catalog":"A"}]` )
+                                ( `no json` ) ) INTO DATA(lv_json).
+      mo_cut = NEW #( ).
+      p_json = lv_json.
+      mo_cut->read_input( ).
+      cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mv_error exp = `P_JSON is no valid JSON*` msg = lv_json ).
+      cl_abap_unit_assert=>assert_initial( act = mo_cut->ms_content msg = lv_json ).
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD input_json_no_object.
+    p_json = `[{"catalog":"A"}]`.
+    mo_cut->read_input( ).
+    cl_abap_unit_assert=>assert_not_initial( mo_cut->mv_error ).
+  ENDMETHOD.
+
+  METHOD input_json_layout.
+    " line breaks and indentation, also before the object, and content without anything are valid
+    p_json = |\n  \{\n  "catalogs": [ \{ "id": "ZCAT_JSON" \} ]\n\}\n|.
+    mo_cut->read_input( ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mv_error ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->ms_content-catalogs[ 1 ]-id exp = `ZCAT_JSON` ).
+    p_json = `{}`.
+    mo_cut->read_input( ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mv_error ).
   ENDMETHOD.
 
   METHOD user_default.
