@@ -93,8 +93,8 @@ REPORT zfad_app_deployer.
 *&                P_TRKORR
 *&  SU24_UPDATE   SU24 lacks objects or values of the input: added;
 *&                nothing is removed or replaced
-*&  SU24_DIFFERS  hint: another check indicator in SU24, or * where the
-*&                input leaves the value open: stays as it is
+*&  SU24_DIFFERS  hint: values in SU24 the input does not propose, or
+*&                another check indicator: stays as it is
 *&  Basis
 *&  ROLE_UPDATE   role missing or incomplete (catalog, job catalog,
 *&                profile, open field with an SU24 value now, SU24 object
@@ -829,10 +829,19 @@ CLASS lcl_deployer IMPLEMENTATION.
                i_action = `Add missing SU24 values (SU24 API)` ).
         ENDIF.
         IF lt_hint IS NOT INITIAL.
+          " the row holds 255 characters: the first values by name, the rest as a number
+          DATA(lv_list) = ``.
+          LOOP AT lt_hint INTO DATA(lv_hint).
+            IF lv_list IS NOT INITIAL AND strlen( lv_list ) + strlen( lv_hint ) > 88.
+              lv_list = |{ lv_list } and { lines( lt_hint ) - sy-tabix + 1 } more|.
+              EXIT.
+            ENDIF.
+            lv_list = |{ lv_list }{ COND string( WHEN lv_list IS NOT INITIAL THEN `, ` ) }{ lv_hint }|.
+          ENDLOOP.
           add( i_category = 'SU24_DIFFERS' i_object = lv_object i_name = ls_su24-name i_follow = abap_true
-               i_info = |SU24 differs from the input and stays as it is: | &&
-                        |{ concat_lines_of( table = lt_hint sep = `, ` ) } - check it in transaction SU24 | &&
-                        |(in the list of this report: double-click the row)| ).
+               i_info = |Check in SU24: { lv_list } - not in the input, not changed. Yours, or left from an | &&
+                        |earlier version: then remove it before the role is merged| &&
+                        COND string( WHEN p_nodisp = abap_false THEN ` (double-click opens SU24)` ) ).
         ENDIF.
       ENDIF.
       CLEAR: lv_exists, ls_hash.
@@ -1486,6 +1495,23 @@ CLASS lcl_deployer IMPLEMENTATION.
         ENDIF.
         CONTINUE.
       ENDIF.
+      " values the input does not propose: own ones, or left from an earlier version of the application -
+      " not distinguishable, so only named. A single value in a field the input leaves open is the
+      " intended way to fill it: there only * and patterns are named
+      LOOP AT lt_t_db INTO DATA(ls_held) WHERE object = lv_object AND low IS NOT INITIAL.
+        CHECK lv_okflag = 'Y'.
+        DATA(lt_input) = VALUE string_table( ).
+        LOOP AT ls_auth-fields INTO DATA(ls_input) WHERE field = ls_held-field.
+          APPEND LINES OF ls_input-values TO lt_input.
+        ENDLOOP.
+        IF lt_input IS INITIAL.
+          CHECK ls_held-low CA '*'.
+        ELSE.
+          CHECK ls_held-high IS NOT INITIAL OR NOT line_exists( lt_input[ table_line = ls_held-low ] ).
+        ENDIF.
+        APPEND |{ ls_auth-object }-{ ls_held-field }={ ls_held-low }| &&
+               COND string( WHEN ls_held-high IS NOT INITIAL THEN | to { ls_held-high }| ) TO et_hint.
+      ENDLOOP.
       LOOP AT ls_auth-fields INTO DATA(ls_field).
         DATA(lv_field) = CONV usobt_c-field( ls_field-field ).
         DATA(lv_known) = xsdbool( line_exists( lt_t_db[ object = lv_object field = lv_field ] ) ).
@@ -1494,9 +1520,6 @@ CLASS lcl_deployer IMPLEMENTATION.
             INSERT VALUE usobt_c( name = i_name type = i_type object = lv_object field = lv_field
                                   modifier = sy-uname moddate = sy-datum modtime = sy-uzeit ) INTO TABLE et_t.
             APPEND |{ ls_auth-object }-{ lv_field } (open)| TO et_add.
-          ELSEIF line_exists( lt_t_db[ object = lv_object field = lv_field low = '*' ] ).
-            " an own value, or one an earlier version of the application delivered: not distinguishable
-            APPEND |{ ls_auth-object }-{ lv_field }=* (the input leaves the value open)| TO et_hint.
           ENDIF.
         ENDIF.
         LOOP AT ls_field-values INTO DATA(lv_value).
@@ -2947,9 +2970,11 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `recorded in P_TRKORR). Nothing is removed or replaced: your own objects, values and check ` &&
                                 `indicators stay. A value you deleted in SU24 on purpose is added again. ` &&
                                 `Roles take the new values with their next merge (step Basis or PFCG). Reversible: SU24.`
-      WHEN 'SU24_DIFFERS'  THEN `Hint only: SU24 has another check indicator than the input, or proposes * where the input ` &&
-                                `leaves the value open. It is your setting or comes from an earlier version of the ` &&
-                                `application - it is not changed. Check it in SU24; roles take a change with their next merge.`
+      WHEN 'SU24_DIFFERS'  THEN `Hint only: for an authorization object of the input, SU24 proposes values the input does not ` &&
+                                `propose (e.g. * or delete, 06), or has another check indicator. It is your own setting, ` &&
+                                `which is fine, or left from an earlier version of the application: then remove it in SU24 ` &&
+                                `before step Basis runs, else the role gets it again. Nothing is changed here. Objects the ` &&
+                                `input does not name, and single values in a field it leaves open, are not named.`
       WHEN 'ROLE_UPDATE'   THEN `Creates the PFCG role P_ROLE (comment line marks it as created by this report) or ` &&
                                 `extends an existing role (also one of other origin, except SAP roles): the business ` &&
                                 `catalog P_BCAT into the menu (filled first), without P_BCAT the technical catalog(s) ` &&
