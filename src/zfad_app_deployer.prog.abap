@@ -35,13 +35,13 @@ REPORT zfad_app_deployer.
 *&               references to the tiles and target mappings of the
 *&               technical catalog - customizing of this client: no
 *&               package, no request, repeat in every client.
-*&  3 My user    P_ROLE assigned to P_USER (default: yourself) incl. user
+*&  3 User       P_ROLE assigned to P_USER (default: yourself) incl. user
 *&               comparison.
-*& Uninstall (P_UNINST) reverses the chosen steps (My user, Basis,
+*& Uninstall (P_UNINST) reverses the chosen steps (User, Basis,
 *& Developer in this order). Test run (P_TEST, default) first: it only
 *& lists what is missing and what would be done. Existing content is
-*& not overwritten, except SU24 values of the input that differ
-*& (SU24_UPDATE); existing roles are extended. Shared fields: service binding or job catalog and
+*& not overwritten: SU24 values the application lacks are added
+*& (SU24_UPDATE), existing roles are extended. Shared fields: service binding or job catalog and
 *& the technical catalog (Developer and Basis need it).
 *&
 *& Authorizations: when the screen is shown, the report checks for every
@@ -70,7 +70,7 @@ REPORT zfad_app_deployer.
 *&             Not checked in advance: S_USER_STA / S_USER_VAL for the
 *&             menu applications and values (checked per value by
 *&             PFCG).
-*&  My user    S_USER_SAS role P_ROLE activity 22, S_TCODE PFUD (user
+*&  User       S_USER_SAS role P_ROLE activity 22, S_TCODE PFUD (user
 *&             comparison), S_USER_AGR role P_ROLE, activity 22 (assign) and
 *&             S_USER_GRP user group of P_USER, activity 22 or 02 (by
 *&             customizing) - PRGN_RFC_ADD_USERS /
@@ -91,8 +91,10 @@ REPORT zfad_app_deployer.
 *&                service binding first)
 *&  SU24_MISSING  no SU24 values yet: written (CL_SU2X_API), recorded in
 *&                P_TRKORR
-*&  SU24_UPDATE   SU24 values of an object of the input differ: written
-*&                again from the input; other objects stay
+*&  SU24_UPDATE   SU24 lacks objects or values of the input: added;
+*&                nothing is removed or replaced
+*&  SU24_DIFFERS  hint: another check indicator in SU24, or * where the
+*&                input leaves the value open: stays as it is
 *&  Basis
 *&  ROLE_UPDATE   role missing or incomplete (catalog, job catalog,
 *&                profile, open field with an SU24 value now, SU24 object
@@ -105,6 +107,8 @@ REPORT zfad_app_deployer.
 *&                P_RLTRK
 *&  ROLE_OPEN     hint: fields without a default value stay open (no *);
 *&                PFCG generates no profile until they are maintained
+*&  ROLE_STALE    hint: the active profile does not match the role
+*&                (saved in PFCG without generating)
 *&  ROLE_MISSING  role missing and P_NEWROL off: not created
 *&  ROLE_WAITING  hint: the technical catalog (without one: the job
 *&                catalog) does not exist yet
@@ -113,7 +117,7 @@ REPORT zfad_app_deployer.
 *&                added (page builder API, local customizing)
 *&  BCAT_MISSING  business catalog missing and P_NEWBCT off: not created
 *&  BCAT_FOREIGN  hint: business catalog is cross-client - not changed
-*&  My user
+*&  User
 *&  USER_ASSIGN   P_ROLE not assigned to P_USER (or no user comparison):
 *&                assigned (PRGN_RFC_ADD_USERS), user comparison
 *&  USER_WAITING  hint: the role does not exist yet (step Basis)
@@ -162,7 +166,7 @@ SELECTION-SCREEN BEGIN OF BLOCK stp WITH FRAME TITLE t_stp.
   SELECTION-SCREEN END OF LINE.
 SELECTION-SCREEN END OF BLOCK stp.
 
-" shared by the steps: the object and its technical catalog (Developer and Basis)
+" shared by the steps: the object
 SELECTION-SCREEN BEGIN OF BLOCK obj WITH FRAME TITLE t_obj.
   SELECTION-SCREEN BEGIN OF LINE.
     SELECTION-SCREEN COMMENT 1(31) c_srvb FOR FIELD p_srvb.
@@ -172,22 +176,24 @@ SELECTION-SCREEN BEGIN OF BLOCK obj WITH FRAME TITLE t_obj.
     SELECTION-SCREEN COMMENT 1(31) c_jobc FOR FIELD p_jobc.
     PARAMETERS p_jobc TYPE sobj_name.
   SELECTION-SCREEN END OF LINE.
-  SELECTION-SCREEN BEGIN OF LINE.
-    SELECTION-SCREEN COMMENT 1(31) c_cat FOR FIELD p_cat.
-    PARAMETERS p_cat TYPE c LENGTH 60.
-  SELECTION-SCREEN END OF LINE.
 SELECTION-SCREEN END OF BLOCK obj.
 
 " step 1: launchpad app and SU24 values (package and request: where the content is created)
 SELECTION-SCREEN BEGIN OF BLOCK dev WITH FRAME TITLE t_dev.
   SELECTION-SCREEN COMMENT /1(79) c_ndev MODIF ID nd1.
+  SELECTION-SCREEN COMMENT /1(79) c_hdev.
+  " the technical catalog: created here, step Basis puts it (or its business catalog) into the role
+  SELECTION-SCREEN BEGIN OF LINE.
+    SELECTION-SCREEN COMMENT 1(31) c_cat FOR FIELD p_cat.
+    PARAMETERS p_cat TYPE c LENGTH 60 VISIBLE LENGTH 40.
+  SELECTION-SCREEN END OF LINE.
   SELECTION-SCREEN BEGIN OF LINE.
     PARAMETERS p_newcat AS CHECKBOX DEFAULT 'X' MODIF ID dev.
     SELECTION-SCREEN COMMENT 3(60) c_newcat FOR FIELD p_newcat.
   SELECTION-SCREEN END OF LINE.
   SELECTION-SCREEN BEGIN OF LINE.
     SELECTION-SCREEN COMMENT 1(31) c_cattl FOR FIELD p_cattl.
-    PARAMETERS p_cattl TYPE c LENGTH 60 LOWER CASE MODIF ID dev.
+    PARAMETERS p_cattl TYPE c LENGTH 60 VISIBLE LENGTH 40 LOWER CASE MODIF ID dev.
   SELECTION-SCREEN END OF LINE.
   SELECTION-SCREEN BEGIN OF LINE.
     SELECTION-SCREEN COMMENT 1(31) c_semobj FOR FIELD p_semobj.
@@ -195,11 +201,11 @@ SELECTION-SCREEN BEGIN OF BLOCK dev WITH FRAME TITLE t_dev.
   SELECTION-SCREEN END OF LINE.
   SELECTION-SCREEN BEGIN OF LINE.
     SELECTION-SCREEN COMMENT 1(31) c_action FOR FIELD p_action.
-    PARAMETERS p_action TYPE c LENGTH 60 LOWER CASE MODIF ID dev.
+    PARAMETERS p_action TYPE c LENGTH 60 VISIBLE LENGTH 40 LOWER CASE MODIF ID dev.
   SELECTION-SCREEN END OF LINE.
   SELECTION-SCREEN BEGIN OF LINE.
     SELECTION-SCREEN COMMENT 1(31) c_ui5id FOR FIELD p_ui5id.
-    PARAMETERS p_ui5id TYPE c LENGTH 70 LOWER CASE MODIF ID dev.
+    PARAMETERS p_ui5id TYPE c LENGTH 70 VISIBLE LENGTH 40 LOWER CASE MODIF ID dev.
   SELECTION-SCREEN END OF LINE.
   SELECTION-SCREEN BEGIN OF LINE.
     SELECTION-SCREEN COMMENT 1(31) c_bsp FOR FIELD p_bsp.
@@ -207,15 +213,11 @@ SELECTION-SCREEN BEGIN OF BLOCK dev WITH FRAME TITLE t_dev.
   SELECTION-SCREEN END OF LINE.
   SELECTION-SCREEN BEGIN OF LINE.
     SELECTION-SCREEN COMMENT 1(31) c_title FOR FIELD p_title.
-    PARAMETERS p_title TYPE c LENGTH 60 LOWER CASE MODIF ID dev.
+    PARAMETERS p_title TYPE c LENGTH 60 VISIBLE LENGTH 40 LOWER CASE MODIF ID dev.
   SELECTION-SCREEN END OF LINE.
   SELECTION-SCREEN BEGIN OF LINE.
     SELECTION-SCREEN COMMENT 1(31) c_subtl FOR FIELD p_subtl.
-    PARAMETERS p_subtl TYPE c LENGTH 60 LOWER CASE MODIF ID dev.
-  SELECTION-SCREEN END OF LINE.
-  SELECTION-SCREEN BEGIN OF LINE.
-    PARAMETERS p_start AS CHECKBOX DEFAULT 'X' MODIF ID dev.
-    SELECTION-SCREEN COMMENT 3(60) c_start FOR FIELD p_start.
+    PARAMETERS p_subtl TYPE c LENGTH 60 VISIBLE LENGTH 40 LOWER CASE MODIF ID dev.
   SELECTION-SCREEN END OF LINE.
   " package and request stay open: the authorization check depends on the package
   SELECTION-SCREEN BEGIN OF LINE.
@@ -232,6 +234,7 @@ SELECTION-SCREEN END OF BLOCK dev.
 " catalog is client customizing without request
 SELECTION-SCREEN BEGIN OF BLOCK bas WITH FRAME TITLE t_bas.
   SELECTION-SCREEN COMMENT /1(79) c_nbas MODIF ID nd2.
+  SELECTION-SCREEN COMMENT /1(79) c_hbas.
   SELECTION-SCREEN BEGIN OF LINE.
     SELECTION-SCREEN COMMENT 1(31) c_role FOR FIELD p_role.
     PARAMETERS p_role TYPE agr_name.
@@ -283,6 +286,9 @@ SELECTION-SCREEN END OF BLOCK run.
 "  "apps":[{"catalog","semanticObject","action","ui5AppId","bsp","texts":[{"langu","title","subtitle"}]}],
 "  "su24":[{"object","name","authorizations":[{"object","okflag","fields":[{"field","values":[]}]}]}]}
 PARAMETERS p_json TYPE string NO-DISPLAY.
+" SU24 default values S_START of the service binding or job catalog: always (without them the app
+" does not start); a parameter only for callers that set it
+PARAMETERS p_start TYPE abap_bool DEFAULT abap_true NO-DISPLAY.
 " SUBMIT only: execute only the finding '<category> <object> <name>'
 PARAMETERS p_item TYPE string NO-DISPLAY.
 " SUBMIT only: no list, findings in memory ID ZFAD_APP_DEPLOYER
@@ -355,7 +361,7 @@ CLASS lcl_deployer DEFINITION FINAL.
     CONSTANTS: c_memory_id TYPE c LENGTH 17 VALUE 'ZFAD_APP_DEPLOYER',
                c_dev       TYPE string VALUE `Developer`,
                c_bas       TYPE string VALUE `Basis`,
-               c_usr       TYPE string VALUE `My user`,
+               c_usr       TYPE string VALUE `User`,
                " comment line 1 of a role this report creates; only such a role is changed or deleted
                c_role_mark TYPE agr_title VALUE 'Created by report ZFAD_APP_DEPLOYER (abap-fiori-deployer, Basis step)'.
 
@@ -370,6 +376,16 @@ CLASS lcl_deployer DEFINITION FINAL.
     DATA mv_error   TYPE string.
     DATA mv_failed  TYPE abap_bool.   " an action of the running EXECUTE( ) failed (set by FAIL( ))
     DATA mv_step    TYPE c LENGTH 3.  " the running step (field STEP of its findings)
+    TYPES: BEGIN OF ty_out,
+             category TYPE c LENGTH 14,
+             object   TYPE trobjtype,
+             obj_name TYPE sobj_name,
+             info     TYPE c LENGTH 255,
+             action   TYPE c LENGTH 40,
+             result   TYPE c LENGTH 255,
+             explain  TYPE string,
+           END OF ty_out.
+    DATA mt_out TYPE STANDARD TABLE OF ty_out WITH EMPTY KEY. " rows of the list (sorted by the user)
 
     METHODS read_input.
     METHODS step IMPORTING i_step TYPE string i_selected TYPE abap_bool.
@@ -407,8 +423,25 @@ CLASS lcl_deployer DEFINITION FINAL.
     METHODS role_exists RETURNING VALUE(r) TYPE abap_bool.
     METHODS role_by_deployer RETURNING VALUE(r) TYPE abap_bool.
     METHODS sap_role RETURNING VALUE(r) TYPE abap_bool.
-    METHODS su24_diff IMPORTING is_su24 TYPE ty_su24 i_name TYPE usobhash-name i_type TYPE usobhash-type
-                      RETURNING VALUE(rt) TYPE string_table.
+    " SU24 of the application (USOBX_C, USOBT_C) plus what the input has and SU24 lacks. ET_ADD names the
+    " additions, ET_HINT differences that stay as they are; nothing is removed or replaced
+    METHODS su24_merge IMPORTING is_su24 TYPE ty_su24 i_name TYPE usobhash-name i_type TYPE usobhash-type
+                       EXPORTING et_x    TYPE cl_su2x_api=>tt_usobx_c
+                                 et_t    TYPE cl_su2x_api=>tt_usobt_c
+                                 et_add  TYPE string_table
+                                 et_hint TYPE string_table.
+    " a stored value (*, single value, pattern or interval) covers the value
+    CLASS-METHODS covers IMPORTING i_low TYPE csequence i_high TYPE csequence i_value TYPE csequence
+                         RETURNING VALUE(r) TYPE abap_bool.
+    " SU24 of the application proposes the authorization object (check indicator Y)
+    " values of P_ROLE that SU24 no longer proposes: the next merge drops them
+    METHODS lost_values RETURNING VALUE(rt) TYPE string_table.
+    " standard values (from SU24, not changed in PFCG) of P_ROLE as object-field=value
+    METHODS standard_values RETURNING VALUE(rt) TYPE string_table.
+    " differences between the active profile of P_ROLE and its authorization data; empty = none
+    METHODS profile_differs RETURNING VALUE(r) TYPE string.
+    METHODS su24_proposes IMPORTING i_name TYPE usobhash-name i_object TYPE csequence
+                          RETURNING VALUE(r) TYPE abap_bool.
     METHODS menu_nodes IMPORTING it_catalogs TYPE string_table RETURNING VALUE(rt) TYPE string_table.
     METHODS use_bcat RETURNING VALUE(r) TYPE abap_bool.
     METHODS content_catalogs IMPORTING i_with_bcat TYPE abap_bool DEFAULT abap_false
@@ -464,6 +497,8 @@ CLASS lcl_deployer DEFINITION FINAL.
     " client-specific launchpad configuration (apps, business catalogs): SAP's /UI2 check
     CLASS-METHODS cfg_auth IMPORTING i_activity TYPE activ_auth RETURNING VALUE(r) TYPE abap_bool.
     METHODS display.
+    " double-click on a SU24 finding: the application in transaction SU24
+    METHODS open_su24 FOR EVENT double_click OF cl_salv_events_table IMPORTING row.
 ENDCLASS.
 
 
@@ -780,12 +815,20 @@ CLASS lcl_deployer IMPLEMENTATION.
                       |authorization object(s) defined|
              i_action = `Create SU24 values (SU24 API)` ).
       ELSE.
-        " the input is the default of the application: values that differ are written again
-        DATA(lt_diff) = su24_diff( is_su24 = ls_su24 i_name = ls_hash-name i_type = ls_hash-type ).
-        IF lt_diff IS NOT INITIAL.
+        " only what is missing is added; objects, values and check indicators of the customer stay
+        su24_merge( EXPORTING is_su24 = ls_su24 i_name = ls_hash-name i_type = ls_hash-type
+                    IMPORTING et_add  = DATA(lt_add)
+                              et_hint = DATA(lt_hint) ).
+        IF lt_add IS NOT INITIAL.
           add( i_category = 'SU24_UPDATE' i_object = lv_object i_name = ls_su24-name
-               i_info = |SU24 default values differ from the input: { concat_lines_of( table = lt_diff sep = `, ` ) }|
-               i_action = `Update SU24 values (SU24 API)` ).
+               i_info = |SU24 lacks default values of the input: { concat_lines_of( table = lt_add sep = `, ` ) }|
+               i_action = `Add missing SU24 values (SU24 API)` ).
+        ENDIF.
+        IF lt_hint IS NOT INITIAL.
+          add( i_category = 'SU24_DIFFERS' i_object = lv_object i_name = ls_su24-name i_follow = abap_true
+               i_info = |SU24 differs from the input and stays as it is: | &&
+                        |{ concat_lines_of( table = lt_hint sep = `, ` ) } - check it in transaction SU24 | &&
+                        |(in the list of this report: double-click the row)| ).
         ENDIF.
       ENDIF.
       CLEAR: lv_exists, ls_hash.
@@ -942,7 +985,10 @@ CLASS lcl_deployer IMPLEMENTATION.
                                  THEN |; job catalog(s) not in the menu: { job_names( lt_jobs ) }| ) &&
                     COND string( WHEN lt_dead IS NOT INITIAL
                                  THEN |; deleted job catalog(s) still in the menu: { job_names( lt_dead ) }| ) &&
-                    COND string( WHEN lv_pending = abap_true THEN ` (catalog created by step Developer first)` )
+                    COND string( WHEN lv_pending = abap_true THEN ` (catalog created by step Developer first)` ) &&
+                    COND string( WHEN lv_exists = abap_true AND lost_values( ) IS NOT INITIAL
+                                 THEN |; the merge drops values SU24 no longer proposes: | &&
+                                      |{ concat_lines_of( table = lost_values( ) sep = `, ` ) }| )
            i_action = `Create/extend role (PFCG API)` ).
       RETURN.
     ENDIF.
@@ -951,6 +997,13 @@ CLASS lcl_deployer IMPLEMENTATION.
       add( i_category = 'ROLE_OPEN' i_object = 'ACGR' i_name = p_role i_follow = abap_true
            i_info = |Role { p_role }: open field(s) { concat_lines_of( table = lt_open sep = `, ` ) } - | &&
                     |{ profile_state( ) }{ delete_jobs( ) }| ).
+      RETURN.
+    ENDIF.
+    DATA(lv_differs) = profile_differs( ).
+    IF lv_differs IS NOT INITIAL.
+      add( i_category = 'ROLE_STALE' i_object = 'ACGR' i_name = p_role i_follow = abap_true
+           i_info = |Role { p_role }: the active profile does not match the authorization data: { lv_differs } - | &&
+                    |generate the profile in PFCG| ).
     ENDIF.
   ENDMETHOD.
 
@@ -988,10 +1041,10 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD detect_user.
-    " step My user: P_ROLE for P_USER, with the profile in the user master (user comparison)
+    " step User: P_ROLE for P_USER, with the profile in the user master (user comparison)
     IF p_role IS INITIAL.
       add( i_category = 'CONTENT_ERROR' i_object = 'ACGR' i_name = `P_ROLE`
-           i_info = `Step My user: enter the role` ).
+           i_info = `Step User: enter the role` ).
       RETURN.
     ENDIF.
     DATA(lv_user) = user( ).
@@ -1069,7 +1122,7 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD detect_uninstall_user.
-    " step My user, uninstall: the assignment of P_ROLE to P_USER
+    " step User, uninstall: the assignment of P_ROLE to P_USER
     CHECK p_role IS NOT INITIAL AND role_exists( ) = abap_true.
     " the deletion of a role this report created (step Basis in the same run) removes the assignments
     CHECK p_sbas = abap_false OR role_by_deployer( ) = abap_false.
@@ -1257,42 +1310,17 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA lr_t TYPE REF TO cl_su2x_api=>tt_usobt_c.
     CREATE DATA lr_x.
     CREATE DATA lr_t.
-    DATA(lv_values) = 0.
-    " objects of the application that are not in the input stay as they are
-    SELECT * FROM usobx_c WHERE name = @ls_hash-name AND type = @ls_hash-type INTO TABLE @DATA(lt_x_db).
-    SELECT * FROM usobt_c WHERE name = @ls_hash-name AND type = @ls_hash-type INTO TABLE @DATA(lt_t_db).
-    LOOP AT lt_x_db INTO DATA(ls_x_db).
-      CHECK NOT line_exists( ls_su24-authorizations[ object = CONV string( ls_x_db-object ) ] ).
-      INSERT ls_x_db INTO TABLE lr_x->*.
-      INSERT LINES OF VALUE cl_su2x_api=>tt_usobt_c( FOR ls_t IN lt_t_db WHERE ( object = ls_x_db-object ) ( ls_t ) )
-             INTO TABLE lr_t->*.
-    ENDLOOP.
-    LOOP AT ls_su24-authorizations INTO DATA(ls_auth).
-      INSERT VALUE usobx_c( name = ls_hash-name type = ls_hash-type object = ls_auth-object
-                            okflag = ls_auth-okflag modifier = sy-uname moddate = sy-datum modtime = sy-uzeit )
-             INTO TABLE lr_x->*.
-      LOOP AT ls_auth-fields INTO DATA(ls_field).
-        IF ls_field-values IS INITIAL.
-          INSERT VALUE usobt_c( name = ls_hash-name type = ls_hash-type object = ls_auth-object
-                                field = ls_field-field modifier = sy-uname moddate = sy-datum modtime = sy-uzeit )
-                 INTO TABLE lr_t->*.
-        ENDIF.
-        LOOP AT ls_field-values INTO DATA(lv_value).
-          INSERT VALUE usobt_c( name = ls_hash-name type = ls_hash-type object = ls_auth-object
-                                field = ls_field-field low = lv_value
-                                modifier = sy-uname moddate = sy-datum modtime = sy-uzeit )
-                 INTO TABLE lr_t->*.
-          lv_values += 1.
-        ENDLOOP.
-      ENDLOOP.
-    ENDLOOP.
+    su24_merge( EXPORTING is_su24 = ls_su24 i_name = ls_hash-name i_type = ls_hash-type
+                IMPORTING et_x    = lr_x->*
+                          et_t    = lr_t->*
+                          et_add  = DATA(lt_add) ).
     DATA(lv_sush) = |{ ls_hash-name }{ ls_hash-type }|.
     " a new SU24 hash (SUSH) lands in the package of its application object (e.g. G4BA)
     SELECT SINGLE devclass FROM tadir WHERE pgmid = 'R3TR' AND object = @i_object AND obj_name = @i_name
       INTO @DATA(lv_app_package).
     DATA(lv_su24_request) = request( i_object = 'SUSH' i_name = lv_sush i_default = lv_app_package ).
     IF i_test = abap_true.
-      r = |Write { lines( lr_x->* ) } object(s), { lv_values } value(s) for hash { ls_hash-name } | &&
+      r = |Add { concat_lines_of( table = lt_add sep = `, ` ) } for hash { ls_hash-name } | &&
           |(SU24 API), { rec( i_object = 'SUSH' i_name = lv_sush i_default = lv_app_package i_test = abap_true ) }|.
       RETURN.
     ENDIF.
@@ -1300,7 +1328,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     TRY.
         DATA(lo_api) = NEW cl_su2x_api( id_silent = abap_true id_trkorr_su24 = lv_su24_request ).
         DATA(lt_appl) = VALUE usobkey_t( ( name = ls_hash-name type = ls_hash-type ) ).
-        " replace: lr_x/lr_t hold the complete target state of the application. The merge mode
+        " replace: lr_x/lr_t hold the complete target state, all stored entries included. The merge mode
         " drops an application whose check flags stay the same (only default values change)
         lo_api->su24_set_data_buf( it_appl      = lt_appl
                                    ir_t_usobx_c = lr_x
@@ -1317,11 +1345,12 @@ CLASS lcl_deployer IMPLEMENTATION.
         ENDLOOP.
         SELECT SINGLE @abap_true FROM usobx_c WHERE name = @ls_hash-name AND type = @ls_hash-type
           INTO @DATA(lv_written).
-        DATA(lt_still) = su24_diff( is_su24 = ls_su24 i_name = ls_hash-name i_type = ls_hash-type ).
+        su24_merge( EXPORTING is_su24 = ls_su24 i_name = ls_hash-name i_type = ls_hash-type
+                    IMPORTING et_add  = DATA(lt_still) ).
         r = COND #( WHEN lv_written = abap_true AND lt_still IS NOT INITIAL
-                      THEN fail( |ERROR: SU24 still differs: { concat_lines_of( table = lt_still sep = `, ` ) }:{ lv_messages }| )
+                      THEN fail( |ERROR: SU24 still lacks: { concat_lines_of( table = lt_still sep = `, ` ) }:{ lv_messages }| )
                     WHEN lv_written = abap_true
-                      THEN |Written:{ lines( lr_x->* ) } object(s), { lv_values } value(s), | &&
+                      THEN |Added: { concat_lines_of( table = lt_add sep = `, ` ) }, | &&
                            |{ rec( i_object = 'SUSH' i_name = lv_sush i_default = lv_app_package ) }|
                     ELSE fail( |ERROR: SU24 API returned { lv_rc }:{ lv_messages }| ) ).
       CATCH cx_root INTO DATA(lx_error).
@@ -1421,47 +1450,74 @@ CLASS lcl_deployer IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD su24_diff.
-    " objects of the input whose check indicator or field values differ from SU24 of the application
-    " (objects that are only in SU24 are not compared - they stay)
+  METHOD su24_merge.
+    CLEAR: et_x, et_t, et_add, et_hint.
+    SELECT * FROM usobx_c WHERE name = @i_name AND type = @i_type INTO TABLE @et_x.
+    SELECT * FROM usobt_c WHERE name = @i_name AND type = @i_type INTO TABLE @et_t.
+    DATA(lt_x_db) = et_x.
+    DATA(lt_t_db) = et_t.
     LOOP AT is_su24-authorizations INTO DATA(ls_auth).
       DATA(lv_object) = CONV xuobject( ls_auth-object ).
-      SELECT SINGLE okflag FROM usobx_c WHERE name = @i_name AND type = @i_type AND object = @lv_object
-        INTO @DATA(lv_okflag).
-      IF sy-subrc <> 0 OR lv_okflag <> ls_auth-okflag.
-        APPEND |{ ls_auth-object } (check indicator)| TO rt.
+      DATA(lv_okflag) = VALUE #( lt_x_db[ object = lv_object ]-okflag OPTIONAL ).
+      IF lv_okflag IS INITIAL OR lv_okflag = 'U'.
+        " missing or not maintained: the object of the input
+        DELETE et_x WHERE object = lv_object.
+        INSERT VALUE usobx_c( name = i_name type = i_type object = lv_object okflag = ls_auth-okflag
+                              modifier = sy-uname moddate = sy-datum modtime = sy-uzeit ) INTO TABLE et_x.
+        APPEND ls_auth-object TO et_add.
+      ELSEIF lv_okflag <> ls_auth-okflag.
+        " another check indicator is a decision of the customer. A proposal (Y) where the input only
+        " checks (X, V) lacks nothing
+        IF NOT ( ls_auth-okflag CA 'XV' AND lv_okflag CA 'XVY' ).
+          APPEND |{ ls_auth-object } (check indicator { lv_okflag }, input { ls_auth-okflag })| TO et_hint.
+        ENDIF.
         CONTINUE.
       ENDIF.
-      SELECT field, low FROM usobt_c WHERE name = @i_name AND type = @i_type AND object = @lv_object
-        INTO TABLE @DATA(lt_db).
-      DATA lt_input LIKE lt_db.
-      CLEAR lt_input.
       LOOP AT ls_auth-fields INTO DATA(ls_field).
+        DATA(lv_field) = CONV usobt_c-field( ls_field-field ).
+        DATA(lv_known) = xsdbool( line_exists( lt_t_db[ object = lv_object field = lv_field ] ) ).
         IF ls_field-values IS INITIAL.
-          APPEND VALUE #( field = ls_field-field ) TO lt_input.
+          IF lv_known = abap_false.
+            INSERT VALUE usobt_c( name = i_name type = i_type object = lv_object field = lv_field
+                                  modifier = sy-uname moddate = sy-datum modtime = sy-uzeit ) INTO TABLE et_t.
+            APPEND |{ ls_auth-object }-{ lv_field } (open)| TO et_add.
+          ELSEIF line_exists( lt_t_db[ object = lv_object field = lv_field low = '*' ] ).
+            " an own value, or one an earlier version of the application delivered: not distinguishable
+            APPEND |{ ls_auth-object }-{ lv_field }=* (the input leaves the value open)| TO et_hint.
+          ENDIF.
         ENDIF.
         LOOP AT ls_field-values INTO DATA(lv_value).
-          APPEND VALUE #( field = ls_field-field low = lv_value ) TO lt_input.
+          DATA(lv_covered) = abap_false.
+          LOOP AT lt_t_db INTO DATA(ls_db) WHERE object = lv_object AND field = lv_field.
+            IF covers( i_low = ls_db-low i_high = ls_db-high i_value = lv_value ) = abap_true.
+              lv_covered = abap_true.
+              EXIT.
+            ENDIF.
+          ENDLOOP.
+          CHECK lv_covered = abap_false.
+          " the entry of an open field gives way to the value
+          DELETE et_t WHERE object = lv_object AND field = lv_field AND low = space AND high = space.
+          INSERT VALUE usobt_c( name = i_name type = i_type object = lv_object field = lv_field low = lv_value
+                                modifier = sy-uname moddate = sy-datum modtime = sy-uzeit ) INTO TABLE et_t.
+          APPEND |{ ls_auth-object }-{ lv_field }={ lv_value }| TO et_add.
         ENDLOOP.
       ENDLOOP.
-      SORT: lt_db BY field low, lt_input BY field low.
-      DELETE ADJACENT DUPLICATES FROM: lt_db COMPARING field low, lt_input COMPARING field low.
-      IF lt_db <> lt_input.
-        DATA(lt_fields) = VALUE string_table( FOR ls_i IN lt_input ( CONV #( ls_i-field ) ) ).
-        APPEND LINES OF VALUE string_table( FOR ls_d IN lt_db ( CONV #( ls_d-field ) ) ) TO lt_fields.
-        SORT lt_fields.
-        DELETE ADJACENT DUPLICATES FROM lt_fields.
-        LOOP AT lt_fields INTO DATA(lv_field).
-          DATA(lv_db_values) = concat_lines_of( table = VALUE string_table(
-                                 FOR ls_d2 IN lt_db WHERE ( field = lv_field ) ( |'{ ls_d2-low }'| ) ) sep = ` ` ).
-          DATA(lv_in_values) = concat_lines_of( table = VALUE string_table(
-                                 FOR ls_i2 IN lt_input WHERE ( field = lv_field ) ( |'{ ls_i2-low }'| ) ) sep = ` ` ).
-          CHECK lv_db_values <> lv_in_values.
-          APPEND |{ ls_auth-object }-{ lv_field } ({ lv_db_values } -> { lv_in_values })| TO rt.
-        ENDLOOP.
-      ENDIF.
-      CLEAR lv_okflag.
     ENDLOOP.
+  ENDMETHOD.
+
+
+  METHOD covers.
+    r = xsdbool( i_low = '*' OR i_low = i_value
+              OR ( i_high IS NOT INITIAL AND i_value >= i_low AND i_value <= i_high )
+              OR ( i_high IS INITIAL AND i_low CA '*' AND i_value NA '*' AND i_value CP i_low ) ).
+  ENDMETHOD.
+
+
+  METHOD su24_proposes.
+    DATA(lv_object) = CONV xuobject( i_object ).
+    SELECT SINGLE @abap_true FROM usobx_c
+      WHERE name = @i_name AND type = 'HT' AND object = @lv_object AND okflag = 'Y'
+      INTO @r.
   ENDMETHOD.
 
 
@@ -1644,6 +1700,10 @@ CLASS lcl_deployer IMPLEMENTATION.
       LOOP AT ms_content-su24 INTO DATA(ls_su24).
         CHECK line_exists( ls_su24-authorizations[ object = lv_object ] ).
         CHECK in_menu( i_object = ls_su24-object i_name = ls_su24-name ) = abap_true.
+        SELECT SINGLE name FROM usobhash
+          WHERE type = 'HT' AND pgmid = 'R3TR' AND object = @ls_su24-object AND obj_name = @ls_su24-name
+          INTO @DATA(lv_hash).
+        CHECK sy-subrc = 0 AND su24_proposes( i_name = lv_hash i_object = lv_object ) = abap_true.
         LOOP AT ls_su24-authorizations INTO DATA(ls_auth) WHERE object = lv_object AND okflag = `Y`.
           READ TABLE ls_auth-fields INTO DATA(ls_field) WITH KEY field = lv_field.
           IF sy-subrc <> 0 OR ls_field-values IS INITIAL.
@@ -1674,9 +1734,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     SELECT low, high FROM agr_1251 WHERE agr_name = @p_role AND object = @lv_object AND field = @lv_field
       INTO TABLE @DATA(lt_role).
     LOOP AT lt_role INTO DATA(ls_role).
-      IF ls_role-low = '*' OR ls_role-low = lv_value
-      OR ( ls_role-high IS NOT INITIAL AND lv_value >= ls_role-low AND lv_value <= ls_role-high )
-      OR ( ls_role-high IS INITIAL AND ls_role-low CA '*' AND lv_value NA '*' AND lv_value CP ls_role-low ).
+      IF covers( i_low = ls_role-low i_high = ls_role-high i_value = lv_value ) = abap_true.
         r = abap_true.
         RETURN.
       ENDIF.
@@ -1697,9 +1755,8 @@ CLASS lcl_deployer IMPLEMENTATION.
       CHECK sy-subrc = 0.
       LOOP AT ls_su24-authorizations INTO DATA(ls_auth) WHERE okflag = `Y`.
         DATA(lv_object) = CONV xuobject( ls_auth-object ).
-        SELECT SINGLE @abap_true FROM usobx_c WHERE name = @lv_hash AND type = 'HT' AND object = @lv_object
-          INTO @DATA(lv_in_su24).
-        CHECK sy-subrc = 0.
+        " another check indicator in SU24 (SU24_DIFFERS): PFCG proposes nothing
+        CHECK su24_proposes( i_name = lv_hash i_object = lv_object ) = abap_true.
         SELECT SINGLE @abap_true FROM agr_1251 WHERE agr_name = @p_role AND object = @lv_object
           INTO @DATA(lv_in_role).
         IF sy-subrc <> 0.
@@ -1843,6 +1900,120 @@ CLASS lcl_deployer IMPLEMENTATION.
     SELECT SINGLE u~profn FROM agr_1016 AS a INNER JOIN usr10 AS u ON u~profn = a~profile
       WHERE a~agr_name = @p_role AND u~aktps = 'A'
       INTO @r.
+  ENDMETHOD.
+
+
+  METHOD standard_values.
+    " start authorizations come from the menu, not from SU24 values
+    SELECT object, field, low, high FROM agr_1251
+      WHERE agr_name = @p_role AND modified = 'S' AND deleted = @space AND low <> @space
+        AND object NOT IN ( 'S_START', 'S_SERVICE', 'S_TCODE', 'S_RFC' )
+      ORDER BY object, field, low, high
+      INTO TABLE @DATA(lt_values).
+    LOOP AT lt_values INTO DATA(ls_value) WHERE low(1) <> '$'.
+      DATA(lv_value) = |{ ls_value-object }-{ ls_value-field }={ ls_value-low }| &&
+                       |{ COND string( WHEN ls_value-high IS NOT INITIAL THEN |..{ ls_value-high }| ) }|.
+      IF NOT line_exists( rt[ table_line = lv_value ] ).
+        APPEND lv_value TO rt.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+
+  METHOD lost_values.
+    " the merge takes standard values again from SU24 of all applications in the menu; values changed
+    " in PFCG stay. Applications without customer data (SU24) are proposed from SAP's data (SU22).
+    " The input counts as proposed: step Developer adds it to SU24
+    DATA(lt_held) = standard_values( ).
+    CHECK lt_held IS NOT INITIAL.
+    DATA lt_appl TYPE STANDARD TABLE OF usobkey WITH EMPTY KEY.
+    DATA lt_proposed TYPE string_table.
+    DATA(lv_pattern) = |OT{ 'SERVICE' WIDTH = 20 }%|.
+    SELECT url FROM agr_buffi WHERE agr_name = @p_role AND url LIKE @lv_pattern INTO TABLE @DATA(lt_urls).
+    lt_appl = VALUE #( FOR ls_url IN lt_urls ( name = ls_url-url+22(30) type = ls_url-url+52(2) ) ).
+    SELECT tcode FROM agr_tcodes WHERE agr_name = @p_role INTO TABLE @DATA(lt_tcodes).
+    lt_appl = VALUE #( BASE lt_appl FOR ls_tcode IN lt_tcodes ( name = ls_tcode-tcode type = 'TR' ) ).
+    LOOP AT lt_appl INTO DATA(ls_appl).
+      SELECT SINGLE @abap_true FROM usobx_c WHERE name = @ls_appl-name AND type = @ls_appl-type
+        INTO @DATA(lv_customer).
+      IF sy-subrc = 0.
+        SELECT t~object, t~field, t~low, t~high FROM usobt_c AS t
+          INNER JOIN usobx_c AS x ON x~name = t~name AND x~type = t~type AND x~object = t~object
+          WHERE t~name = @ls_appl-name AND t~type = @ls_appl-type AND x~okflag = 'Y'
+          INTO TABLE @DATA(lt_values).
+      ELSE.
+        SELECT t~object, t~field, t~low, t~high FROM usobt AS t
+          INNER JOIN usobx AS x ON x~name = t~name AND x~type = t~type AND x~object = t~object
+          WHERE t~name = @ls_appl-name AND t~type = @ls_appl-type AND x~okflag = 'Y'
+          INTO TABLE @lt_values.
+      ENDIF.
+      LOOP AT lt_values INTO DATA(ls_value).
+        APPEND |{ ls_value-object }-{ ls_value-field }={ ls_value-low }| &&
+               |{ COND string( WHEN ls_value-high IS NOT INITIAL THEN |..{ ls_value-high }| ) }| TO lt_proposed.
+      ENDLOOP.
+    ENDLOOP.
+    LOOP AT ms_content-su24 INTO DATA(ls_su24).
+      LOOP AT ls_su24-authorizations INTO DATA(ls_auth) WHERE okflag = `Y`.
+        LOOP AT ls_auth-fields INTO DATA(ls_field).
+          LOOP AT ls_field-values INTO DATA(lv_input).
+            APPEND |{ ls_auth-object }-{ ls_field-field }={ lv_input }| TO lt_proposed.
+          ENDLOOP.
+        ENDLOOP.
+      ENDLOOP.
+    ENDLOOP.
+    SORT lt_proposed.
+    LOOP AT lt_held INTO DATA(lv_held).
+      READ TABLE lt_proposed TRANSPORTING NO FIELDS WITH KEY table_line = lv_held BINARY SEARCH.
+      CHECK sy-subrc <> 0.
+      " an entry without a value: the field is open afterwards
+      DATA(lv_open) = |{ substring_before( val = lv_held sub = `=` ) }=|.
+      READ TABLE lt_proposed TRANSPORTING NO FIELDS WITH KEY table_line = lv_open BINARY SEARCH.
+      APPEND COND #( WHEN sy-subrc = 0 THEN |{ lv_held } (the field becomes open)| ELSE lv_held ) TO rt.
+    ENDLOOP.
+  ENDMETHOD.
+
+
+  METHOD profile_differs.
+    " PFCG has no reliable flag for "saved without generating": the active values are compared. Values
+    " only in the profile count for the objects of the input; organizational levels ($...) are skipped
+    CHECK active_profile( ) IS NOT INITIAL.
+    SELECT v~objct, v~field, v~von FROM agr_1016 AS p
+      INNER JOIN ust10s AS s ON s~profn = p~profile AND s~aktps = 'A'
+      INNER JOIN ust12 AS v ON v~objct = s~objct AND v~auth = s~auth AND v~aktps = 'A'
+      WHERE p~agr_name = @p_role
+      INTO TABLE @DATA(lt_profile).
+    SELECT object, field, low FROM agr_1251 WHERE agr_name = @p_role AND deleted = @space
+      INTO TABLE @DATA(lt_role).
+    DATA lt_diff TYPE string_table.
+    LOOP AT lt_role INTO DATA(ls_role) WHERE low IS NOT INITIAL.
+      CHECK ls_role-low(1) <> '$'.
+      CHECK NOT line_exists( lt_profile[ objct = ls_role-object field = ls_role-field von = ls_role-low ] ).
+      APPEND |{ ls_role-object }-{ ls_role-field }={ ls_role-low } (only in the role)| TO lt_diff.
+    ENDLOOP.
+    " PFCG writes a blank value as ' ' into the profile
+    LOOP AT lt_profile INTO DATA(ls_profile) WHERE von IS NOT INITIAL AND von <> `' '`.
+      DATA(lv_ours) = abap_false.
+      LOOP AT ms_content-su24 INTO DATA(ls_su24).
+        IF line_exists( ls_su24-authorizations[ object = CONV string( ls_profile-objct ) ] ).
+          lv_ours = abap_true.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+      CHECK lv_ours = abap_true.
+      CHECK NOT line_exists( lt_role[ object = ls_profile-objct field = ls_profile-field low = ls_profile-von ] ).
+      LOOP AT lt_role TRANSPORTING NO FIELDS
+           WHERE object = ls_profile-objct AND field = ls_profile-field AND low CP '$*'.
+        EXIT.
+      ENDLOOP.
+      CHECK sy-subrc <> 0.
+      APPEND |{ ls_profile-objct }-{ ls_profile-field }={ ls_profile-von } (only in the profile)| TO lt_diff.
+    ENDLOOP.
+    SORT lt_diff.
+    DELETE ADJACENT DUPLICATES FROM lt_diff.
+    DATA(lv_count) = lines( lt_diff ).
+    DELETE lt_diff FROM 6.
+    r = concat_lines_of( table = lt_diff sep = `, ` ) &&
+        COND string( WHEN lv_count > 5 THEN | and { lv_count - 5 } more| ).
   ENDMETHOD.
 
 
@@ -2013,6 +2184,9 @@ CLASS lcl_deployer IMPLEMENTATION.
           |, SU24 authorizations merged (no *)| &&
           COND string( WHEN role_exists( ) = abap_true AND role_lacks( ) IS NOT INITIAL
                        THEN |, missing: { concat_lines_of( table = role_lacks( ) sep = `, ` ) }| ) &&
+          COND string( WHEN role_exists( ) = abap_true AND lost_values( ) IS NOT INITIAL
+                       THEN |, dropped (SU24 no longer proposes them): | &&
+                            |{ concat_lines_of( table = lost_values( ) sep = `, ` ) }| ) &&
           |, generate profile (PFCG does so only without open fields){ lv_record }{ delete_jobs( ) }|.
       RETURN.
     ENDIF.
@@ -2062,16 +2236,15 @@ CLASS lcl_deployer IMPLEMENTATION.
 
     " PFCG takes the services of a catalog from the UI5 application index: after a new deployment
     " it may not be calculated yet (periodic job) - calculate it for the apps of the content
+    DATA(lv_index) = ``.
     LOOP AT ms_content-apps INTO DATA(ls_app) WHERE bsp IS NOT INITIAL.
       DATA(lv_bsp) = to_upper( ls_app-bsp ).
-      SELECT SINGLE @abap_true FROM o2appl WHERE applname = @lv_bsp INTO @DATA(lv_bsp_exists).
-      CHECK sy-subrc = 0.
       SELECT SINGLE @abap_true FROM /ui5/appidx WHERE bsp_appl_name = @lv_bsp INTO @DATA(lv_indexed).
-      IF sy-subrc <> 0.
-        SUBMIT /ui5/app_index_calculate WITH p_repo = lv_bsp EXPORTING LIST TO MEMORY AND RETURN.
-        CALL FUNCTION 'LIST_FREE_MEMORY'.
+      CHECK sy-subrc <> 0.
+      DATA(lv_index_result) = app_index( lv_bsp ).
+      IF lv_index_result CS `ERROR`.
+        lv_index = lv_index && lv_index_result.
       ENDIF.
-      CLEAR: lv_bsp_exists, lv_indexed.
     ENDLOOP.
 
     " catalogs into the menu; for catalogs already there the apps are calculated again (an earlier
@@ -2154,8 +2327,13 @@ CLASS lcl_deployer IMPLEMENTATION.
       COMMIT WORK.
     ENDIF.
 
+    DATA(lt_dropped) = standard_values( ).
     generate_role( IMPORTING e_rc = DATA(lv_generate_rc) et_return = DATA(lt_generate) ).
     APPEND LINES OF lt_generate TO lt_return.
+    " what the merge really dropped: standard values the role does not hold any more
+    LOOP AT standard_values( ) INTO DATA(lv_kept).
+      DELETE lt_dropped WHERE table_line = lv_kept.
+    ENDLOOP.
 
     DATA(lt_still_missing) = role_missing_catalogs( ).
     DATA(lt_still_dupes)   = duplicate_nodes( ).
@@ -2181,6 +2359,9 @@ CLASS lcl_deployer IMPLEMENTATION.
                                     WHEN lt_open IS INITIAL
                                     THEN |, profile not generated{ return_errors( lt_generate ) }| ) &&
                        role_rec( abap_false ) &&
+                       COND string( WHEN lt_dropped IS NOT INITIAL
+                                    THEN |; dropped (SU24 no longer proposes them): | &&
+                                         |{ concat_lines_of( table = lt_dropped sep = `, ` ) }| ) &&
                        COND string( WHEN lt_open IS NOT INITIAL
                                     THEN |; open field(s) { concat_lines_of( table = lt_open sep = `, ` ) } | &&
                                          |- { profile_state( ) }| ) &&
@@ -2191,7 +2372,7 @@ CLASS lcl_deployer IMPLEMENTATION.
                      |SU24 not covered: | &&
                      |{ concat_lines_of( table = lt_still_lacks sep = `, ` ) }; technical catalog node(s) next to | &&
                      |{ p_bcat }: { lines( lt_still_dupes ) }; profile: { lv_profile }; | &&
-                     |generation rc { lv_generate_rc }){ return_errors( lt_return ) }| ) ).
+                     |generation rc { lv_generate_rc }){ return_errors( lt_return ) }| ) ) && lv_index.
   ENDMETHOD.
 
 
@@ -2585,14 +2766,30 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD app_index.
-    " UI5 app index of the BSP application (SAP report), otherwise the launchpad may not find the app
+    " UI5 app index of the BSP application (SAP report): the launchpad finds a new app, browsers load
+    " the new version of a changed one. P_ALL is hidden and preset with X - then P_REPO is ignored and
+    " only entries older than 24 hours are calculated. The report raises nothing (missing
+    " authorization, upgrade running): the index entry tells
     DATA(lv_bsp) = to_upper( i_bsp ).
+    DATA lv_start TYPE timestamp. " full seconds like UPDATED_ON
     SELECT SINGLE @abap_true FROM o2appl WHERE applname = @lv_bsp INTO @DATA(lv_exists).
     CHECK sy-subrc = 0.
     TRY.
-        SUBMIT /ui5/app_index_calculate WITH p_repo = lv_bsp EXPORTING LIST TO MEMORY AND RETURN.
+        GET TIME STAMP FIELD lv_start.
+        SUBMIT /ui5/app_index_calculate WITH p_all = abap_false WITH p_repo = lv_bsp
+          EXPORTING LIST TO MEMORY AND RETURN.
         CALL FUNCTION 'LIST_FREE_MEMORY'.
-        r = `; UI5 app index recalculated`.
+        SELECT SINGLE updated_on, ui5_rep_error FROM /ui5/appidx WHERE bsp_appl_name = @lv_bsp
+          INTO @DATA(ls_index).
+        IF sy-subrc <> 0 OR ls_index-updated_on < lv_start.
+          r = fail( |; ERROR: UI5 app index of { lv_bsp } not recalculated - run /UI5/APP_INDEX_CALCULATE for | &&
+                    |this repository (authorization S_SUISUPRT or S_DEVELOP, activity 02)| ).
+        ELSEIF ls_index-ui5_rep_error = abap_true.
+          r = fail( |; ERROR: UI5 app index of { lv_bsp } recalculated with errors - run | &&
+                    |/UI5/APP_INDEX_CALCULATE for this repository, its log names them| ).
+        ELSE.
+          r = `; UI5 app index recalculated`.
+        ENDIF.
       CATCH cx_root INTO DATA(lx_idx).
         r = fail( |; ERROR app index: { exception_text( lx_idx ) }| ).
     ENDTRY.
@@ -2723,10 +2920,13 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `incl. its consistency check, recorded in P_TRKORR. When no SU24 values exist yet. ` &&
                                 `Long-term: PFCG proposes these values for every role with the application. ` &&
                                 `Reversible: uninstall (or SU24).`
-      WHEN 'SU24_UPDATE'   THEN `The input is the SU24 default of the application (delivered with it): for the ` &&
-                                `objects of the input whose check indicator or values differ, the values are written ` &&
-                                `again (CL_SU2X_API, replace mode, recorded in P_TRKORR); objects that are only in SU24 stay. ` &&
+      WHEN 'SU24_UPDATE'   THEN `Adds objects and values of the input that SU24 of the application lacks (CL_SU2X_API, ` &&
+                                `recorded in P_TRKORR). Nothing is removed or replaced: your own objects, values and check ` &&
+                                `indicators stay. A value you deleted in SU24 on purpose is added again. ` &&
                                 `Roles take the new values with their next merge (step Basis or PFCG). Reversible: SU24.`
+      WHEN 'SU24_DIFFERS'  THEN `Hint only: SU24 has another check indicator than the input, or proposes * where the input ` &&
+                                `leaves the value open. It is your setting or comes from an earlier version of the ` &&
+                                `application - it is not changed. Check it in SU24; roles take a change with their next merge.`
       WHEN 'ROLE_UPDATE'   THEN `Creates the PFCG role P_ROLE (comment line marks it as created by this report) or ` &&
                                 `extends an existing role (also one of other origin, except SAP roles): the business ` &&
                                 `catalog P_BCAT into the menu (filled first), without P_BCAT the technical catalog(s) ` &&
@@ -2742,7 +2942,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `catalog the role holds the job catalogs only. Entries of job catalogs deleted from the ` &&
                                 `system leave the menu of a role this report created. Authorizations ` &&
                                 `from the SU24 default values merged with the existing ones (values maintained in ` &&
-                                `PFCG stay), no * added - fields without a default value stay open (ROLE_OPEN); an ` &&
+                                `PFCG stay, values SU24 no longer proposes go - the row names them), no * added - fields ` &&
+                                `without a default value stay open (ROLE_OPEN); an ` &&
                                 `open field that has an SU24 value now (SU24_UPDATE) is filled by the next merge, as is an ` &&
                                 `SU24 object or field value of an application in the menu that the role does not cover ` &&
                                 `yet (e.g. a value added by an upgrade to an object the role already holds) - checked ` &&
@@ -2753,6 +2954,9 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `which processes a monitoring app shows). Nothing is filled with * - maintain them ` &&
                                 `in PFCG and generate the profile there: PFCG generates none while a field is open, so ` &&
                                 `until then a new role grants nothing and an existing one keeps its old profile.`
+      WHEN 'ROLE_STALE'    THEN `Hint only: users of the role work with the active profile, and it does not match the ` &&
+                                `authorization data of the role, e.g. after saving in PFCG without generating. Generate ` &&
+                                `the profile in PFCG.`
       WHEN 'ROLE_MISSING'  THEN `Hint only: the role does not exist and "create if missing" is off - create it in PFCG ` &&
                                 `or switch the option on.`
       WHEN 'ROLE_WAITING'  THEN `Hint only: the technical catalog (without one: the job catalog) does not exist yet; ` &&
@@ -2780,10 +2984,10 @@ CLASS lcl_deployer IMPLEMENTATION.
       WHEN 'USER_ASSIGN'   THEN `Assigns P_ROLE to P_USER (added, valid from today, other roles stay; ` &&
                                 `PRGN_RFC_ADD_USERS), user comparison for the role (RHAUTUPD_NEW, like PFUD); the ` &&
                                 `launchpad caches are cleared at the end of the run (LP_CACHE). Changes the authorizations of that user, ` &&
-                                `only in this client. Reversible: uninstall step My user (or SU01/PFCG).`
+                                `only in this client. Reversible: uninstall step User (or SU01/PFCG).`
       WHEN 'USER_WAITING'  THEN `Hint only: the role does not exist yet - run step Basis first.`
       WHEN 'UNINST_USER'   THEN `Removes the assignment of P_ROLE to P_USER (PRGN_USER_ASSIGNMENT_CHANGE), user ` &&
-                                `comparison; launchpad caches: LP_CACHE at the end of the run. Reversible: step My user.`
+                                `comparison; launchpad caches: LP_CACHE at the end of the run. Reversible: step User.`
       WHEN 'UNINST_ROLE'   THEN `Deletes the role P_ROLE incl. its user assignments and profile ` &&
                                 `(PRGN_ACTIVITY_GROUP_DELETE), recorded in P_RLTRK if given - only a role this report ` &&
                                 `created. Reversible: step Basis creates it again.`
@@ -2797,7 +3001,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `in this client, not transported. Reversible: step Basis.`
       WHEN 'UNINST_APP'    THEN `Deletes the launchpad app (launchpad API), recorded in P_TRKORR. Business catalogs ` &&
                                 `that reference it show nothing until it is deployed again (same IDs).`
-      WHEN 'UNINST_SU24'   THEN `Deletes the SU24 values of the application (SU24 API), recorded in P_TRKORR.`
+      WHEN 'UNINST_SU24'   THEN `Deletes all SU24 values of the application, your own additions included (SU24 API), ` &&
+                                `recorded in P_TRKORR.`
       WHEN 'UNINST_CAT'    THEN `Deletes the technical catalog (launchpad API), recorded in P_TRKORR.`
       WHEN 'NO_AUTH'       THEN `Hint only: you lack authorizations that SAP's APIs of this step check - the step is ` &&
                                 `skipped. Ask the role administration or let it run the step.`
@@ -2815,31 +3020,48 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD display.
-    TYPES: BEGIN OF ty_out,
-             category TYPE c LENGTH 14,
-             object   TYPE trobjtype,
-             obj_name TYPE sobj_name,
-             info     TYPE c LENGTH 255,
-             action   TYPE c LENGTH 40,
-             result   TYPE c LENGTH 255,
-             explain  TYPE string,
-           END OF ty_out.
-    DATA lt_out TYPE STANDARD TABLE OF ty_out WITH EMPTY KEY.
-    lt_out = VALUE #( FOR ls_row IN mt_rows ( category = ls_row-category object = ls_row-object
+    mt_out = VALUE #( FOR ls_row IN mt_rows ( category = ls_row-category object = ls_row-object
                                               obj_name = ls_row-obj_name info = ls_row-info
                                               action = ls_row-action result = ls_row-result
                                               explain = explain( ls_row-category ) ) ).
-    IF lt_out IS INITIAL.
-      APPEND VALUE #( category = 'OK' info = `Nothing to do: the content exists` ) TO lt_out.
+    IF mt_out IS INITIAL.
+      APPEND VALUE #( category = 'OK' info = `Nothing to do: the content exists` ) TO mt_out.
     ENDIF.
     TRY.
-        cl_salv_table=>factory( IMPORTING r_salv_table = DATA(lo_salv) CHANGING t_table = lt_out ).
+        cl_salv_table=>factory( IMPORTING r_salv_table = DATA(lo_salv) CHANGING t_table = mt_out ).
         lo_salv->get_columns( )->set_optimize( abap_true ).
         lo_salv->get_functions( )->set_all( abap_true ).
+        SET HANDLER open_su24 FOR lo_salv->get_event( ).
         lo_salv->display( ).
       CATCH cx_salv_msg INTO DATA(lx_salv).
         MESSAGE lx_salv TYPE 'I'.
     ENDTRY.
+  ENDMETHOD.
+
+
+  METHOD open_su24.
+    READ TABLE mt_out INTO DATA(ls_out) INDEX row.
+    CHECK sy-subrc = 0 AND ls_out-category CP 'SU24_*'.
+    SELECT SINGLE name, type FROM usobhash
+      WHERE pgmid = 'R3TR' AND object = @ls_out-object AND obj_name = @ls_out-obj_name
+      INTO @DATA(ls_hash).
+    CHECK sy-subrc = 0.
+    CALL FUNCTION 'AUTHORITY_CHECK_TCODE' EXPORTING tcode = 'SU24' EXCEPTIONS OTHERS = 1.
+    IF sy-subrc <> 0.
+      MESSAGE `No authorization for transaction SU24` TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+    " the editor of SU24 (table set C) for this application; it takes no proposed values
+    CALL FUNCTION 'SU2X_MAINTAIN_SINGLE'
+      EXPORTING
+        i_name      = ls_hash-name
+        i_type      = ls_hash-type
+        i_table_set = 'C'
+      EXCEPTIONS
+        OTHERS      = 1.
+    IF sy-subrc <> 0.
+      MESSAGE `SU24 does not open this application - start transaction SU24` TYPE 'S' DISPLAY LIKE 'E'.
+    ENDIF.
   ENDMETHOD.
 
 ENDCLASS.
@@ -2847,34 +3069,35 @@ ENDCLASS.
 
 INITIALIZATION.
   t_stp    = `Steps`.
-  c_sdev   = `1 Developer: catalog, launchpad app, SU24 values`.
-  c_sbas   = `2 Basis: role and business catalog`.
-  c_susr   = `3 My user: assign the role`.
+  c_sdev   = `1 Developer: technical catalog, launchpad app, start authorization`.
+  c_sbas   = `2 Basis: catalog and jobs into a role, business catalog`.
+  c_susr   = `3 User: assign the role to a user`.
   t_obj    = `Object (all steps)`.
   c_srvb   = `Service binding (OData V4)`.
   c_jobc   = `Application job catalog`.
-  c_cat    = `Technical catalog`.
+  c_cat    = `Technical catalog (also Basis)`.
   t_dev    = `Step 1 - Developer`.
+  c_hdev   = `Launchpad content is Standard ABAP: package without ABAP Cloud (e.g. ..._NAC)`.
   c_newcat = `Create technical catalog if missing`.
   c_cattl  = `Catalog title (if new)`.
   c_semobj = `Semantic object`.
   c_action = `Action`.
   c_ui5id  = `UI5 app ID`.
   c_bsp    = `BSP application`.
-  c_title  = `Tile title`.
-  c_subtl  = `Tile subtitle`.
-  c_start  = `SU24 default values: S_START (start authorization)`.
-  c_facnac = `Package (Standard ABAP)`.
+  c_title  = `Tile: title`.
+  c_subtl  = `Tile: subtitle`.
+  c_facnac = `Package of launchpad content`.
   c_trkorr = `Workbench request`.
   t_bas    = `Step 2 - Basis (role administration)`.
-  c_role   = `Role (no package)`.
+  c_hbas   = `Role: customizing request. Business catalog: client customizing, no request`.
+  c_role   = `Role (PFCG)`.
   c_newrol = `Create role if missing`.
   c_rolds  = `Role description (if new)`.
   c_rltrk  = `Customizing request (role)`.
-  c_bcat   = `Business catalog (local)`.
+  c_bcat   = `Business catalog`.
   c_newbct = `Create business catalog if missing`.
-  t_usr    = `Step 3 - My user`.
-  c_user   = `User`.
+  t_usr    = `Step 3 - User (user administration)`.
+  c_user   = `User (default: you)`.
   t_run    = `Execution`.
   c_uninst = `Uninstall the chosen steps instead`.
   c_test   = `Test run only`.
@@ -2933,15 +3156,15 @@ AT SELECTION-SCREEN.
     ENDIF.
   ENDIF.
   IF p_sbas = abap_true.
-    IF p_cat IS INITIAL.
-      MESSAGE `Basis: enter the technical catalog` TYPE 'E'.
+    IF p_cat IS INITIAL AND p_jobc IS INITIAL.
+      MESSAGE `Basis: enter the technical catalog or an application job catalog` TYPE 'E'.
     ENDIF.
-    IF p_role IS INITIAL AND p_bcat IS INITIAL.
+    IF p_role IS INITIAL AND ( p_bcat IS INITIAL OR p_cat IS INITIAL ).
       MESSAGE `Basis: enter a role or a business catalog` TYPE 'E'.
     ENDIF.
   ENDIF.
   IF p_susr = abap_true AND ( p_role IS INITIAL OR p_user IS INITIAL ).
-    MESSAGE `My user: enter role and user` TYPE 'E'.
+    MESSAGE `User: enter role and user` TYPE 'E'.
   ENDIF.
 
 START-OF-SELECTION.
