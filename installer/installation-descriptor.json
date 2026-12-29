@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "rootLanguageVersion": "standardAbap",
+  "uninstallable": false,
+  "repositories": [
+    {
+      "name": "Deployer",
+      "url": "https://github.com/brandeis-consulting/abap-fiori-deployer",
+      "package": "$ZFAD",
+      "optional": false,
+      "dependsOn": [],
+      "description": "ABAP Fiori Deployer"
+    }
+  ]
+}
