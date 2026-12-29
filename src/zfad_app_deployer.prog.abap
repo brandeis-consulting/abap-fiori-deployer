@@ -4087,3 +4087,388 @@ CLASS ltc_role IMPLEMENTATION.
     cl_abap_unit_assert=>assert_initial( categories( ) ).
   ENDMETHOD.
 ENDCLASS.
+
+
+CLASS ltc_launchpad DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
+  PUBLIC SECTION.
+    INTERFACES lif_test.
+  PRIVATE SECTION.
+    CONSTANTS: c_tech TYPE string VALUE 'ZTEST_TC',
+               c_page TYPE string VALUE 'X-SAP-UI2-CATALOGPAGE:ZTEST_TC',
+               c_chip TYPE string VALUE 'X-SAP-UI2-PAGE:X-SAP-UI2-CATALOGPAGE:ZTEST_TC:TILE1'.
+    CLASS-DATA go_sql TYPE REF TO if_osql_test_environment.
+    DATA mo_cut TYPE REF TO lcl_deployer.
+    CLASS-METHODS class_setup.
+    CLASS-METHODS class_teardown.
+    METHODS setup.
+    METHODS given_catalog IMPORTING i_changed TYPE timestamp DEFAULT '20260101120000'.
+    METHODS given_app IMPORTING i_changed TYPE timestamp DEFAULT '20260101120000'.
+    METHODS given_bsp.
+    METHODS given_chip.
+    METHODS given_reference IMPORTING i_catalog TYPE csequence i_id TYPE csequence.
+    METHODS given_bcat_local.
+    METHODS given_bcat_cross_client.
+    METHODS given_menu IMPORTING i_catalog TYPE csequence.
+    METHODS given_menu_time IMPORTING i_date TYPE d.
+    METHODS given_active_value IMPORTING i_low TYPE csequence.
+    METHODS given_role_value IMPORTING i_low TYPE csequence.
+    METHODS categories RETURNING VALUE(r) TYPE string.
+    METHODS new_app FOR TESTING.
+    METHODS existing_app FOR TESTING.
+    METHODS app_waits_for_bsp FOR TESTING.
+    METHODS package_missing FOR TESTING.
+    METHODS catalog_not_to_be_created FOR TESTING.
+    METHODS broken_reference FOR TESTING.
+    METHODS working_reference FOR TESTING.
+    METHODS references_counted FOR TESTING.
+    METHODS underscore_is_no_wildcard FOR TESTING.
+    METHODS own_page_is_no_reference FOR TESTING.
+    METHODS chips_without_app FOR TESTING.
+    METHODS chips_with_app FOR TESTING.
+    METHODS stable_id_is_stable FOR TESTING.
+    METHODS bcat_not_entered FOR TESTING.
+    METHODS bcat_missing FOR TESTING.
+    METHODS bcat_to_be_created FOR TESTING.
+    METHODS bcat_local_replaces_catalog FOR TESTING.
+    METHODS bcat_cross_client_not_filled FOR TESTING.
+    METHODS bcat_cross_client_uninstall FOR TESTING.
+    METHODS menu_node_exact_catalog FOR TESTING.
+    METHODS menu_up_to_date FOR TESTING.
+    METHODS menu_older_than_app FOR TESTING.
+    METHODS menu_never_calculated FOR TESTING.
+    METHODS profile_equal FOR TESTING.
+    METHODS profile_lacks_value FOR TESTING.
+    METHODS profile_org_level_skipped FOR TESTING.
+    METHODS create_catalog_not_in_input FOR TESTING.
+    METHODS create_catalog_without_package FOR TESTING.
+    METHODS create_app_not_in_input FOR TESTING.
+    METHODS create_app_without_catalog FOR TESTING.
+    METHODS delete_gone FOR TESTING.
+ENDCLASS.
+
+
+CLASS ltc_launchpad IMPLEMENTATION.
+  METHOD class_setup.
+    go_sql = cl_osql_test_environment=>create( VALUE #(
+      ( 'SUI_TM_MM_CAT' ) ( 'SUI_TM_MM_APP' ) ( '/UI2/PB_C_CHIP' ) ( '/UI2/PB_C_CHIPM' ) ( '/UI2/PB_C_PAGE' )
+      ( '/UI2/PB_C_PAGEM' ) ( 'TADIR' ) ( 'USOBHASH' ) ( 'USOBX_C' ) ( 'AGR_BUFFI' ) ( 'AGR_TIMEB' ) ( 'AGR_1251' )
+      ( 'AGR_1252' ) ( 'AGR_1016' ) ( 'USR10' ) ( 'UST10S' ) ( 'UST12' ) ( 'TTZCU' ) ) ).
+  ENDMETHOD.
+
+  METHOD class_teardown.
+    go_sql->destroy( ).
+  ENDMETHOD.
+
+  METHOD setup.
+    DATA lt_zone TYPE STANDARD TABLE OF ttzcu WITH EMPTY KEY.
+    go_sql->clear_doubles( ).
+    CLEAR: p_part, p_bcat, p_newbct, p_trkorr.
+    p_role   = 'ZTEST_ROLE'.
+    p_facnac = 'ZTEST_NAC'.
+    p_newcat = abap_true.
+    lt_zone = VALUE #( ( client = sy-mandt tzonesys = 'UTC' ) ).
+    go_sql->insert_test_data( lt_zone ).
+    mo_cut = NEW #( ).
+    mo_cut->ms_content-catalogs = VALUE #( ( id = c_tech ) ).
+    mo_cut->ms_content-apps = VALUE #( ( catalog = c_tech semantic_object = `ZObject` action = `manage`
+                                         ui5_app_id = `z.test` bsp = `ZTEST_BSP` ) ).
+  ENDMETHOD.
+
+  METHOD given_catalog.
+    DATA lt_cat TYPE STANDARD TABLE OF sui_tm_mm_cat WITH EMPTY KEY.
+    lt_cat = VALUE #( ( id = c_tech changed_at = i_changed ) ).
+    go_sql->insert_test_data( lt_cat ).
+  ENDMETHOD.
+
+  METHOD given_app.
+    DATA lt_app TYPE STANDARD TABLE OF sui_tm_mm_app WITH EMPTY KEY.
+    lt_app = VALUE #( ( app_id = 'APP1' cat_id = c_tech sem_obj = 'ZObject' sem_act = 'manage'
+                        changed_at = i_changed ) ).
+    go_sql->insert_test_data( lt_app ).
+  ENDMETHOD.
+
+  METHOD given_bsp.
+    DATA lt_tadir TYPE STANDARD TABLE OF tadir WITH EMPTY KEY.
+    lt_tadir = VALUE #( ( pgmid = 'R3TR' object = 'WAPA' obj_name = 'ZTEST_BSP' devclass = 'ZTEST' ) ).
+    go_sql->insert_test_data( lt_tadir ).
+  ENDMETHOD.
+
+  METHOD given_chip.
+    DATA lt_chip TYPE STANDARD TABLE OF /ui2/pb_c_chip WITH EMPTY KEY.
+    lt_chip = VALUE #( ( id = c_chip parentid = c_page ) ).
+    go_sql->insert_test_data( lt_chip ).
+  ENDMETHOD.
+
+  METHOD given_reference.
+    DATA lt_chip TYPE STANDARD TABLE OF /ui2/pb_c_chipm WITH EMPTY KEY.
+    lt_chip = VALUE #( ( mandt = sy-mandt id = |{ i_catalog }:{ i_id }| referencechipid = i_id
+                         parentid = |X-SAP-UI2-CATALOGPAGE:{ i_catalog }| ) ).
+    go_sql->insert_test_data( lt_chip ).
+  ENDMETHOD.
+
+  METHOD given_bcat_local.
+    DATA lt_page TYPE STANDARD TABLE OF /ui2/pb_c_pagem WITH EMPTY KEY.
+    p_bcat  = 'ZTEST_BC'.
+    lt_page = VALUE #( ( mandt = sy-mandt id = 'X-SAP-UI2-CATALOGPAGE:ZTEST_BC' ) ).
+    go_sql->insert_test_data( lt_page ).
+  ENDMETHOD.
+
+  METHOD given_bcat_cross_client.
+    DATA lt_page TYPE STANDARD TABLE OF /ui2/pb_c_page WITH EMPTY KEY.
+    p_bcat  = 'ZTEST_BC'.
+    lt_page = VALUE #( ( id = 'X-SAP-UI2-CATALOGPAGE:ZTEST_BC' ) ).
+    go_sql->insert_test_data( lt_page ).
+  ENDMETHOD.
+
+  METHOD given_menu.
+    DATA lt_menu TYPE STANDARD TABLE OF agr_buffi WITH EMPTY KEY.
+    lt_menu = VALUE #( ( mandt = sy-mandt agr_name = p_role object_id = 7
+                         url = |X-SAP-UI2-CATALOGPAGE:{ i_catalog }| ) ).
+    go_sql->insert_test_data( lt_menu ).
+  ENDMETHOD.
+
+  METHOD given_menu_time.
+    DATA lt_time TYPE STANDARD TABLE OF agr_timeb WITH EMPTY KEY.
+    lt_time = VALUE #( ( mandt = sy-mandt agr_name = p_role change_dat = i_date change_tim = '120000' ) ).
+    go_sql->insert_test_data( lt_time ).
+  ENDMETHOD.
+
+  METHOD given_active_value.
+    DATA lt_1016  TYPE STANDARD TABLE OF agr_1016 WITH EMPTY KEY.
+    DATA lt_usr10 TYPE STANDARD TABLE OF usr10 WITH EMPTY KEY.
+    DATA lt_10s   TYPE STANDARD TABLE OF ust10s WITH EMPTY KEY.
+    DATA lt_12    TYPE STANDARD TABLE OF ust12 WITH EMPTY KEY.
+    lt_1016  = VALUE #( ( mandt = sy-mandt agr_name = p_role counter = '001' profile = 'T-TEST01' ) ).
+    lt_usr10 = VALUE #( ( mandt = sy-mandt profn = 'T-TEST01' aktps = 'A' ) ).
+    lt_10s   = VALUE #( ( mandt = sy-mandt profn = 'T-TEST01' aktps = 'A' objct = 'Z_OBJ' auth = 'T-TEST0100' ) ).
+    lt_12    = VALUE #( ( mandt = sy-mandt objct = 'Z_OBJ' auth = 'T-TEST0100' aktps = 'A' field = 'ACTVT'
+                          von = i_low ) ).
+    go_sql->insert_test_data( lt_1016 ).
+    go_sql->insert_test_data( lt_usr10 ).
+    go_sql->insert_test_data( lt_10s ).
+    go_sql->insert_test_data( lt_12 ).
+  ENDMETHOD.
+
+  METHOD given_role_value.
+    DATA lt_values TYPE STANDARD TABLE OF agr_1251 WITH EMPTY KEY.
+    lt_values = VALUE #( ( mandt = sy-mandt agr_name = p_role counter = '000001' object = 'Z_OBJ' field = 'ACTVT'
+                           low = i_low ) ).
+    go_sql->insert_test_data( lt_values ).
+  ENDMETHOD.
+
+  METHOD categories.
+    LOOP AT mo_cut->mt_rows INTO DATA(ls_row).
+      r = |{ r }{ ls_row-category } |.
+    ENDLOOP.
+    r = condense( r ).
+  ENDMETHOD.
+
+  METHOD new_app.
+    given_bsp( ).
+    mo_cut->detect( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `LP_CATALOG LP_APP` ).
+  ENDMETHOD.
+
+  METHOD existing_app.
+    given_bsp( ).
+    given_catalog( ).
+    given_app( ).
+    mo_cut->detect( ).
+    cl_abap_unit_assert=>assert_initial( categories( ) ).
+  ENDMETHOD.
+
+  METHOD app_waits_for_bsp.
+    given_catalog( ).
+    mo_cut->detect( ).
+    cl_abap_unit_assert=>assert_initial( categories( ) ).
+  ENDMETHOD.
+
+  METHOD package_missing.
+    CLEAR p_facnac.
+    given_bsp( ).
+    mo_cut->detect( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `CONTENT_ERROR` ).
+  ENDMETHOD.
+
+  METHOD catalog_not_to_be_created.
+    p_newcat = abap_false.
+    given_bsp( ).
+    mo_cut->detect( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `CAT_MISSING` ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mt_rows[ 1 ]-action ).
+  ENDMETHOD.
+
+  METHOD broken_reference.
+    given_catalog( ).
+    given_reference( i_catalog = 'ZOTHER_BC' i_id = c_chip ).
+    mo_cut->detect( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `LP_BROKEN_REF` ).
+  ENDMETHOD.
+
+  METHOD working_reference.
+    given_chip( ).
+    given_reference( i_catalog = 'ZOTHER_BC' i_id = c_chip ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->catalog_references( i_catalog = c_tech i_broken = abap_true ) ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->catalog_references( i_catalog = c_tech i_broken = abap_false )
+                                        exp = `ZOTHER_BC (1)` ).
+  ENDMETHOD.
+
+  METHOD references_counted.
+    given_reference( i_catalog = 'ZA_BC' i_id = c_chip ).
+    given_reference( i_catalog = 'ZA_BC' i_id = |{ c_chip }_TM| ).
+    given_reference( i_catalog = 'ZB_BC' i_id = c_chip ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->catalog_references( i_catalog = c_tech i_broken = abap_false )
+                                        exp = `ZA_BC (2), ZB_BC (1)` ).
+  ENDMETHOD.
+
+  METHOD underscore_is_no_wildcard.
+    given_reference( i_catalog = 'ZA_BC' i_id = `X-SAP-UI2-PAGE:X-SAP-UI2-CATALOGPAGE:ZTESTXTC:TILE1` ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->catalog_references( i_catalog = c_tech i_broken = abap_false ) ).
+  ENDMETHOD.
+
+  METHOD own_page_is_no_reference.
+    given_reference( i_catalog = c_tech i_id = c_chip ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->catalog_references( i_catalog = c_tech i_broken = abap_false ) ).
+  ENDMETHOD.
+
+  METHOD chips_without_app.
+    " the app is gone: the IDs this report creates still name its tile and target mapping
+    cl_abap_unit_assert=>assert_equals( act = lines( mo_cut->app_chips( ) ) exp = 2 ).
+  ENDMETHOD.
+
+  METHOD chips_with_app.
+    given_app( ).
+    DATA(lt_chips) = mo_cut->app_chips( ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_chips ) exp = 3 ).
+    cl_abap_unit_assert=>assert_table_contains(
+      line = `X-SAP-UI2-PAGE:X-SAP-UI2-CATALOGPAGE:ZTEST_TC:APP1_TM` table = lt_chips ).
+  ENDMETHOD.
+
+  METHOD stable_id_is_stable.
+    " a changed ID would create every app a second time
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->stable_id( `ABC` ) exp = `902FBDD2B1DF0C4F70B4A5D23525E932` ).
+  ENDMETHOD.
+
+  METHOD bcat_not_entered.
+    given_menu( c_tech ).
+    cl_abap_unit_assert=>assert_false( mo_cut->use_bcat( ) ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->duplicate_nodes( ) ).
+  ENDMETHOD.
+
+  METHOD bcat_missing.
+    p_bcat = 'ZTEST_BC'.
+    given_menu( c_tech ).
+    mo_cut->detect_bcat( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `BCAT_MISSING` ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->duplicate_nodes( ) ).
+  ENDMETHOD.
+
+  METHOD bcat_to_be_created.
+    p_bcat   = 'ZTEST_BC'.
+    p_newbct = abap_true.
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->menu_catalogs( ) exp = VALUE string_table( ( `ZTEST_BC` ) ) ).
+  ENDMETHOD.
+
+  METHOD bcat_local_replaces_catalog.
+    given_bcat_local( ).
+    given_menu( c_tech ).
+    cl_abap_unit_assert=>assert_equals( act = lines( mo_cut->duplicate_nodes( ) ) exp = 1 ).
+  ENDMETHOD.
+
+  METHOD bcat_cross_client_not_filled.
+    given_bcat_cross_client( ).
+    mo_cut->detect_bcat( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `BCAT_FOREIGN` ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mt_rows[ 1 ]-action ).
+  ENDMETHOD.
+
+  METHOD bcat_cross_client_uninstall.
+    given_bcat_cross_client( ).
+    mo_cut->detect_uninstall_bcat( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `BCAT_FOREIGN` ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mt_rows[ 1 ]-action ).
+  ENDMETHOD.
+
+  METHOD menu_node_exact_catalog.
+    given_menu( |{ c_tech }_2| ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->menu_nodes( VALUE #( ( c_tech ) ) ) ).
+    go_sql->clear_doubles( ).
+    given_menu( |{ c_tech }?sap-client=001| ).
+    cl_abap_unit_assert=>assert_equals( act = lines( mo_cut->menu_nodes( VALUE #( ( c_tech ) ) ) ) exp = 1 ).
+  ENDMETHOD.
+
+  METHOD menu_up_to_date.
+    given_catalog( ).
+    given_app( ).
+    given_menu_time( '20260102' ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->menu_outdated( ) ).
+  ENDMETHOD.
+
+  METHOD menu_older_than_app.
+    given_catalog( ).
+    given_app( i_changed = '20260103120000' ).
+    given_menu_time( '20260102' ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->menu_outdated( ) exp = `2026-01-03T12:00:00 UTC` ).
+  ENDMETHOD.
+
+  METHOD menu_never_calculated.
+    given_catalog( ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->menu_outdated( ) ).
+  ENDMETHOD.
+
+  METHOD profile_equal.
+    given_active_value( '03' ).
+    given_role_value( '03' ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->profile_differs( ) ).
+  ENDMETHOD.
+
+  METHOD profile_lacks_value.
+    given_active_value( '03' ).
+    given_role_value( '02' ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->profile_differs( ) exp = `Z_OBJ-ACTVT=02 (only in the role)` ).
+  ENDMETHOD.
+
+  METHOD profile_org_level_skipped.
+    given_active_value( '1000' ).
+    given_role_value( '$BUKRS' ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->profile_differs( ) ).
+  ENDMETHOD.
+
+  METHOD create_catalog_not_in_input.
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_catalog( i_name = 'ZNOPE' i_test = abap_true )
+                                         exp = 'ERROR*not in the input' ).
+    cl_abap_unit_assert=>assert_true( mo_cut->mv_failed ).
+  ENDMETHOD.
+
+  METHOD create_catalog_without_package.
+    CLEAR p_facnac.
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_catalog( i_name = c_tech i_test = abap_true )
+                                         exp = 'ERROR*P_FACNAC*' ).
+    cl_abap_unit_assert=>assert_true( mo_cut->mv_failed ).
+  ENDMETHOD.
+
+  METHOD create_app_not_in_input.
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_lp_app( i_name = 'ZOther-display' i_test = abap_true )
+                                         exp = 'ERROR*not in the input' ).
+    cl_abap_unit_assert=>assert_true( mo_cut->mv_failed ).
+  ENDMETHOD.
+
+  METHOD create_app_without_catalog.
+    p_newcat = abap_false.
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_lp_app( i_name = 'ZObject-manage' i_test = abap_true )
+                                         exp = 'ERROR*missing*' ).
+    cl_abap_unit_assert=>assert_true( mo_cut->mv_failed ).
+  ENDMETHOD.
+
+  METHOD delete_gone.
+    " a second uninstall finds nothing and is no failure
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->delete_catalog( i_name = c_tech i_test = abap_false )
+                                        exp = `Gone already` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->delete_app( i_name = 'ZObject-manage' i_test = abap_false )
+                                        exp = `Gone already` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->delete_su24( i_object = 'G4BA' i_name = 'ZNOPE'
+                                                                   i_test = abap_false )
+                                        exp = `Gone already` ).
+    cl_abap_unit_assert=>assert_false( mo_cut->mv_failed ).
+  ENDMETHOD.
+ENDCLASS.
