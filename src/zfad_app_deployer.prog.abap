@@ -60,7 +60,7 @@ REPORT zfad_app_deployer.
 *&             WDCC 02 - the app writer checks it when it deletes an app.
 *&  Basis      S_USER_AGR role P_ROLE, activity 02 (change) and 64
 *&             (generate), 01 if the role is created, 21 with P_RLTRK,
-*&             uninstall 06 - PRGN_RFC_CREATE_AGR_MULTIPLE,
+*&             uninstall 06 (P_PART: 02, 64, 21) - PRGN_RFC_CREATE_AGR_MULTIPLE,
 *&             CL_PFCG_MENU_MODIFY (CL_SPCG_TOOLS=>AUTH_CHECK_SINGLE),
 *&             PRGN_AUTO_GENERATE_PROFILE_NEW, PRGN_ACTIVITY_GROUP_DELETE.
 *&             Business catalog P_BCAT: S_WDR_ADM activity 02 and 03, or
@@ -128,7 +128,8 @@ REPORT zfad_app_deployer.
 *&  UNINST_ROLE   role deleted (only if this report created it)
 *&  UNINST_MENU   role of other origin: catalogs (technical, P_BCAT)
 *&                and job catalogs of the input removed from its menu,
-*&                authorizations merged; the role stays
+*&                authorizations merged; the role stays. P_PART: any
+*&                role, P_BCAT stays in it and is calculated again
 *&  UNINST_BCAT   references of the apps removed from P_BCAT
 *&  UNINST_APP    launchpad app deleted (launchpad API)
 *&  UNINST_SU24   SU24 values deleted (SU24 API)
@@ -147,7 +148,9 @@ REPORT zfad_app_deployer.
 *& runs several findings one by one sets P_NOCACH on each call and clears
 *& the launchpad caches once at the end with P_CACHE (only the LP_CACHE
 *& step, no detection): each global invalidation makes the next launchpad
-*& start of every user slower.
+*& start of every user slower. A caller that uninstalls only a part of a
+*& project sets P_PART: the role P_ROLE and its users stay, also if this
+*& report created it (UNINST_MENU instead of UNINST_ROLE, no UNINST_USER).
 *&---------------------------------------------------------------------*
 
 TABLES sscrfields.
@@ -299,6 +302,9 @@ PARAMETERS p_nodisp TYPE abap_bool NO-DISPLAY.
 PARAMETERS p_nocach TYPE abap_bool NO-DISPLAY.
 " SUBMIT only: only the launchpad cache step (LP_CACHE), without detection; P_TEST: preview row
 PARAMETERS p_cache TYPE abap_bool NO-DISPLAY.
+" SUBMIT only, with P_UNINST: the content is a part, other content of the same project stays installed -
+" the role stays, only the entries of the part leave it
+PARAMETERS p_part TYPE abap_bool NO-DISPLAY.
 
 
 CLASS lcl_deployer DEFINITION FINAL.
@@ -398,6 +404,8 @@ CLASS lcl_deployer DEFINITION FINAL.
     METHODS detect_bcat.
     METHODS detect_user.
     METHODS detect_uninstall_basis.
+    METHODS detect_uninstall_role.
+    METHODS detect_uninstall_bcat.
     METHODS detect_uninstall_user.
     METHODS execute IMPORTING i_test TYPE abap_bool CHANGING cs_row TYPE ty_row.
     METHODS add IMPORTING i_category TYPE csequence
@@ -447,6 +455,7 @@ CLASS lcl_deployer DEFINITION FINAL.
     METHODS su24_proposes IMPORTING i_name TYPE usobhash-name i_object TYPE csequence
                           RETURNING VALUE(r) TYPE abap_bool.
     METHODS menu_nodes IMPORTING it_catalogs TYPE string_table RETURNING VALUE(rt) TYPE string_table.
+    METHODS bcat_nodes RETURNING VALUE(rt) TYPE string_table.
     METHODS use_bcat RETURNING VALUE(r) TYPE abap_bool.
     METHODS content_catalogs IMPORTING i_with_bcat TYPE abap_bool DEFAULT abap_false
                              RETURNING VALUE(rt) TYPE string_table.
@@ -617,12 +626,12 @@ CLASS lcl_deployer IMPLEMENTATION.
         ENDIF.
         CHECK p_role IS NOT INITIAL.
         DATA lt_acts TYPE STANDARD TABLE OF activ_auth WITH EMPTY KEY.
-        IF p_uninst = abap_true.
+        IF p_uninst = abap_true AND p_part = abap_false.
           lt_acts = VALUE #( ( '06' ) ).
         ELSE.
           lt_acts = VALUE #( ( '02' ) ( '64' ) ).
           SELECT SINGLE @abap_true FROM agr_define WHERE agr_name = @p_role INTO @DATA(lv_exists).
-          IF lv_exists = abap_false AND p_newrol = abap_true.
+          IF lv_exists = abap_false AND p_newrol = abap_true AND p_uninst = abap_false.
             INSERT '01' INTO lt_acts INDEX 1.
           ENDIF.
           IF p_rltrk IS NOT INITIAL.
@@ -1102,10 +1111,23 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD detect_uninstall_basis.
-    " step Basis, uninstall: a role this report created is deleted; from another role the technical
-    " catalogs are removed from the menu; the references of the apps in the business catalog
+    " step Basis, uninstall: the role and the references of the apps in the business catalog. A part of
+    " a project: the references first, then the role calculates its services from what is left
+    IF p_part = abap_true.
+      detect_uninstall_bcat( ).
+      detect_uninstall_role( ).
+    ELSE.
+      detect_uninstall_role( ).
+      detect_uninstall_bcat( ).
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD detect_uninstall_role.
+    " a role this report created is deleted, unless only a part of the project goes (P_PART); from
+    " another role the technical catalogs are removed from the menu
     IF p_role IS NOT INITIAL AND role_exists( ) = abap_true.
-      IF role_by_deployer( ) = abap_true.
+      IF role_by_deployer( ) = abap_true AND p_part = abap_false.
         add( i_category = 'UNINST_ROLE' i_object = 'ACGR' i_name = p_role i_follow = abap_true
              i_info = |Role { p_role } (created by this report), incl. user assignments and profile|
              i_action = `Delete role (PFCG API)` ).
@@ -1115,15 +1137,27 @@ CLASS lcl_deployer IMPLEMENTATION.
       ELSE.
         DATA(lt_nodes) = menu_nodes( content_catalogs( abap_true ) ).
         DATA(lt_job_nodes) = job_nodes( ).
-        IF lt_nodes IS NOT INITIAL OR lt_job_nodes IS NOT INITIAL.
+        " a part: P_BCAT stays in the menu and is calculated again, also when an earlier run removed the
+        " references but did not get to the role
+        DATA(lv_calculate) = xsdbool( p_part = abap_true AND bcat_nodes( ) IS NOT INITIAL
+                                      AND ( fill_bcat( i_test = abap_true i_uninst = abap_true ) IS NOT INITIAL
+                                            OR menu_differs( ) IS NOT INITIAL ) ).
+        IF lt_nodes IS NOT INITIAL OR lt_job_nodes IS NOT INITIAL OR lv_calculate = abap_true.
           add( i_category = 'UNINST_MENU' i_object = 'ACGR' i_name = p_role i_follow = abap_true
-               i_info = |Role { p_role } (other origin, stays): { lines( lt_nodes ) } catalog node(s) of | &&
+               i_info = |Role { p_role } ({ COND string( WHEN p_part = abap_true THEN `part of a project` ELSE `other origin` ) }, | &&
+                        |stays): { lines( lt_nodes ) } catalog node(s) of | &&
                         |{ concat_lines_of( table = content_catalogs( abap_true ) sep = `, ` ) } and | &&
-                        |{ lines( lt_job_nodes ) } job catalog(s) in the menu|
+                        |{ lines( lt_job_nodes ) } job catalog(s) in the menu| &&
+                        COND string( WHEN lv_calculate = abap_true THEN |, services of { p_bcat } to be calculated again| )
                i_action = `Remove catalogs and jobs from the menu (PFCG API)` ).
         ENDIF.
       ENDIF.
     ENDIF.
+  ENDMETHOD.
+
+
+  METHOD detect_uninstall_bcat.
+    " the references of the apps in the business catalog
     IF p_bcat IS NOT INITIAL.
       DATA(lv_page) = |X-SAP-UI2-CATALOGPAGE:{ p_bcat }|.
       SELECT SINGLE @abap_true FROM /ui2/pb_c_page WHERE id = @lv_page INTO @DATA(lv_conf).
@@ -1144,7 +1178,8 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD detect_uninstall_user.
-    " step User, uninstall: the assignment of P_ROLE to P_USER
+    " step User, uninstall: the assignment of P_ROLE to P_USER; a part of a project keeps role and users
+    CHECK p_part = abap_false.
     CHECK p_role IS NOT INITIAL AND role_exists( ) = abap_true.
     " the deletion of a role this report created (step Basis in the same run) removes the assignments
     CHECK p_sbas = abap_false OR role_by_deployer( ) = abap_false.
@@ -1577,6 +1612,13 @@ CLASS lcl_deployer IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD bcat_nodes.
+    " menu nodes of the business catalog P_BCAT
+    CHECK p_bcat IS NOT INITIAL.
+    rt = menu_nodes( VALUE #( ( CONV string( p_bcat ) ) ) ).
+  ENDMETHOD.
+
+
   METHOD use_bcat.
     " with P_BCAT the role menu holds the business catalog only: it references the apps of the
     " technical catalogs, and PFCG takes the same services and SU24 values from it (checked on a
@@ -1594,9 +1636,10 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD content_catalogs.
-    " technical catalogs of the content, optionally with the business catalog P_BCAT
+    " technical catalogs of the content, optionally with the business catalog P_BCAT (uninstall; not for
+    " a part: the rest of the project hangs on its node)
     rt = VALUE #( FOR ls_cat IN ms_content-catalogs ( ls_cat-id ) ).
-    IF i_with_bcat = abap_true AND p_bcat IS NOT INITIAL.
+    IF i_with_bcat = abap_true AND p_bcat IS NOT INITIAL AND p_part = abap_false.
       APPEND CONV string( p_bcat ) TO rt.
     ENDIF.
   ENDMETHOD.
@@ -2446,15 +2489,19 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD remove_menu.
-    " role of another origin (detect_uninstall_basis): the catalog nodes of the content leave the
-    " menu, the authorizations are merged again (those of the catalogs become inactive), the role stays
+    " role of another origin, or a part of a project (detect_uninstall_role): the catalog nodes of the
+    " content leave the menu, the authorizations are merged again (those of the catalogs become
+    " inactive), the role stays. A part: the node of P_BCAT is calculated again, so the services of the
+    " apps whose references UNINST_BCAT removed leave the role as well
+    DATA(lt_calculate) = COND string_table( WHEN p_part = abap_true THEN bcat_nodes( ) ).
     DATA(lv_record) = role_rec( abap_true ).
     DATA(lt_nodes) = menu_nodes( content_catalogs( abap_true ) ).
     DATA(lt_job_nodes) = job_nodes( ).
     IF i_test = abap_true.
       r = |Remove { lines( lt_nodes ) } catalog node(s) and { lines( lt_job_nodes ) } job catalog(s) | &&
           |{ COND string( WHEN lt_job_nodes IS NOT INITIAL THEN |({ job_names( content_jobs( abap_true ) ) }) | ) }| &&
-          |from the menu of { p_role }, merge authorizations, | &&
+          |from the menu of { p_role }, | &&
+          |{ COND string( WHEN lt_calculate IS NOT INITIAL THEN |calculate { p_bcat } again, | ) }merge authorizations, | &&
           |generate profile - the role stays (PFCG API){ lv_record }|.
       RETURN.
     ENDIF.
@@ -2472,6 +2519,13 @@ CLASS lcl_deployer IMPLEMENTATION.
                                  IMPORTING et_return    = DATA(lt_delete) ).
       APPEND LINES OF lt_delete TO lt_return.
     ENDLOOP.
+    LOOP AT lt_calculate INTO DATA(lv_calculate).
+      lo_menu->update_appl_for_group( EXPORTING iv_object_id      = CONV #( lv_calculate )
+                                                iv_calculate_apps = abap_true
+                                      IMPORTING et_return         = DATA(lt_update) ).
+      APPEND LINES OF VALUE bapirettab( FOR ls_u IN lt_update WHERE ( type = 'E' OR type = 'A' ) ( ls_u ) )
+        TO lt_return.
+    ENDLOOP.
     IF p_rltrk IS NOT INITIAL.
       DATA(lv_request) = p_rltrk.
       TRY.
@@ -2488,10 +2542,17 @@ CLASS lcl_deployer IMPLEMENTATION.
     COMMIT WORK.
     generate_role( IMPORTING e_rc = DATA(lv_generate_rc) et_return = DATA(lt_generate) ).
     APPEND LINES OF lt_generate TO lt_return.
+    " services the business catalog no longer has must not stay in the role
+    DATA(lv_differs) = COND string( WHEN lt_calculate IS NOT INITIAL THEN menu_differs( ) ).
+    IF lv_differs CP '(services*' AND lv_differs NP '*gone: 0)'.
+      r = fail( |ERROR: menu of { p_role } still differs from { p_bcat } { lv_differs }{ return_errors( lt_return ) }| ).
+      RETURN.
+    ENDIF.
     r = COND #( WHEN menu_nodes( content_catalogs( abap_true ) ) IS INITIAL AND job_nodes( ) IS INITIAL
                  AND role_exists( ) = abap_true
                   THEN |Catalog node(s) and job catalog(s) removed from the menu of { p_role }, authorizations merged | &&
-                       |(generation rc { lv_generate_rc }){ role_rec( abap_false ) }|
+                       |(generation rc { lv_generate_rc }){ role_rec( abap_false ) }| &&
+                       COND string( WHEN open_fields( ) IS NOT INITIAL THEN |; open field(s) - { profile_state( ) }| )
                 ELSE fail( |ERROR: catalog node(s) or job catalog(s) still in the menu of { p_role }{ return_errors( lt_return ) }| ) ).
   ENDMETHOD.
 
@@ -3050,7 +3111,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `of the job catalogs of the input from the menu ` &&
                                 `of P_ROLE (CL_PFCG_MENU_MODIFY), merges the authorizations again and generates the ` &&
                                 `profile; the role and its assignments stay. Recorded in P_RLTRK if given. ` &&
-                                `Reversible: step Basis.`
+                                `Uninstall of a part of a project (P_PART): also a role this report created stays, P_BCAT stays in its ` &&
+                                `menu and its services are calculated again. Reversible: step Basis.`
       WHEN 'UNINST_BCAT'   THEN `Removes from P_BCAT the references to the apps of the content (without apps: all ` &&
                                 `references to the technical catalog) and broken references. Page builder API, LOCAL ` &&
                                 `in this client, not transported. Reversible: step Basis.`
