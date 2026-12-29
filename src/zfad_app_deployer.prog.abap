@@ -308,7 +308,12 @@ PARAMETERS p_cache TYPE abap_bool NO-DISPLAY.
 PARAMETERS p_part TYPE abap_bool NO-DISPLAY.
 
 
-CLASS lcl_deployer DEFINITION FINAL.
+" the unit test classes implement it and so reach the private methods
+INTERFACE lif_test.
+ENDINTERFACE.
+
+
+CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
   PUBLIC SECTION.
     TYPES: BEGIN OF ty_text,
              langu    TYPE string,
@@ -3411,3 +3416,674 @@ AT SELECTION-SCREEN.
 
 START-OF-SELECTION.
   NEW lcl_deployer( )->run( ).
+
+
+*&---------------------------------------------------------------------*
+*& Unit tests (no change in the system: SQL doubles, no SAP API is called)
+*&---------------------------------------------------------------------*
+CLASS ltc_rules DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
+  PUBLIC SECTION.
+    INTERFACES lif_test.
+  PRIVATE SECTION.
+    DATA mo_cut TYPE REF TO lcl_deployer.
+    METHODS setup.
+    METHODS covers_value FOR TESTING.
+    METHODS covers_not FOR TESTING.
+    METHODS stable_id_same_key FOR TESTING.
+    METHODS app_of_long_intent FOR TESTING.
+    METHODS execute_unknown_category FOR TESTING.
+    METHODS return_errors_only FOR TESTING.
+    METHODS input_empty FOR TESTING.
+    METHODS input_app FOR TESTING.
+    METHODS input_job_only FOR TESTING.
+    METHODS input_json FOR TESTING.
+    METHODS user_default FOR TESTING.
+    METHODS sap_role FOR TESTING.
+ENDCLASS.
+
+CLASS ltc_rules IMPLEMENTATION.
+  METHOD setup.
+    CLEAR: p_json, p_srvb, p_jobc, p_cat, p_cattl, p_semobj, p_action, p_ui5id, p_bsp, p_title, p_subtl, p_role, p_user.
+    p_start = abap_true.
+    mo_cut = NEW #( ).
+  ENDMETHOD.
+
+  METHOD covers_value.
+    cl_abap_unit_assert=>assert_true( lcl_deployer=>covers( i_low = '*' i_high = '' i_value = '06' ) ).
+    cl_abap_unit_assert=>assert_true( lcl_deployer=>covers( i_low = '06' i_high = '' i_value = '06' ) ).
+    cl_abap_unit_assert=>assert_true( lcl_deployer=>covers( i_low = '01' i_high = '06' i_value = '03' ) ).
+    cl_abap_unit_assert=>assert_true( lcl_deployer=>covers( i_low = 'Z*' i_high = '' i_value = 'ZABC' ) ).
+  ENDMETHOD.
+
+  METHOD covers_not.
+    cl_abap_unit_assert=>assert_false( lcl_deployer=>covers( i_low = '03' i_high = '' i_value = '06' ) ).
+    cl_abap_unit_assert=>assert_false( lcl_deployer=>covers( i_low = '01' i_high = '03' i_value = '06' ) ).
+    cl_abap_unit_assert=>assert_false( lcl_deployer=>covers( i_low = 'Z*' i_high = '' i_value = 'YABC' ) ).
+    " a pattern does not cover the wider value *
+    cl_abap_unit_assert=>assert_false( lcl_deployer=>covers( i_low = 'Z*' i_high = '' i_value = '*' ) ).
+  ENDMETHOD.
+
+  METHOD stable_id_same_key.
+    DATA(lv_id) = mo_cut->stable_id( `ZCAT/ZApp-display` ).
+    cl_abap_unit_assert=>assert_equals( act = strlen( lv_id ) exp = 32 ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->stable_id( `ZCAT/ZApp-display` ) exp = lv_id ).
+    cl_abap_unit_assert=>assert_differs( act = mo_cut->stable_id( `ZCAT/ZApp-manage` ) exp = lv_id ).
+  ENDMETHOD.
+
+  METHOD app_of_long_intent.
+    " a row holds 40 characters of the intent, the content the whole one
+    mo_cut->ms_content-apps = VALUE #(
+      ( semantic_object = `ZOther` action = `display` bsp = `ZOTHER` )
+      ( semantic_object = `ZVeryLongSemanticObjectName30x` action = `displayWithLongName` bsp = `ZLONG` ) ).
+    DATA(ls_app) = mo_cut->app_of( CONV sobj_name( `ZVeryLongSemanticObjectName30x-displayWithLongName` ) ).
+    cl_abap_unit_assert=>assert_equals( act = ls_app-bsp exp = `ZLONG` ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->app_of( `ZUnknown-display` ) ).
+  ENDMETHOD.
+
+  METHOD execute_unknown_category.
+    DATA(ls_row) = VALUE lcl_deployer=>ty_row( category = 'NO_SUCH' ).
+    mo_cut->execute( EXPORTING i_test = abap_true CHANGING cs_row = ls_row ).
+    cl_abap_unit_assert=>assert_true( ls_row-failed ).
+    cl_abap_unit_assert=>assert_not_initial( ls_row-result ).
+  ENDMETHOD.
+
+  METHOD return_errors_only.
+    DATA(lv_text) = mo_cut->return_errors( VALUE #( ( type = 'S' message = 'fine' )
+                                                    ( type = 'E' message = 'first' )
+                                                    ( type = 'W' message = 'careful' )
+                                                    ( type = 'A' message = 'second' ) ) ).
+    cl_abap_unit_assert=>assert_equals( act = lv_text exp = ` / first / second` ).
+  ENDMETHOD.
+
+  METHOD input_empty.
+    mo_cut->read_input( ).
+    cl_abap_unit_assert=>assert_not_initial( mo_cut->mv_error ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->ms_content ).
+  ENDMETHOD.
+
+  METHOD input_app.
+    p_srvb   = 'zui_test_o4'.
+    p_cat    = 'zcat_test'.
+    p_semobj = 'ZTest'.
+    p_action = 'display'.
+    p_bsp    = 'ZTEST'.
+    mo_cut->read_input( ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mv_error ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->ms_content-catalogs[ 1 ]-id exp = `ZCAT_TEST` ).
+    " no catalog title on the screen: the ID
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->ms_content-catalogs[ 1 ]-titles[ 1 ]-title exp = `ZCAT_TEST` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->ms_content-apps[ 1 ]-semantic_object exp = `ZTest` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->ms_content-su24[ 1 ]-object exp = `G4BA` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->ms_content-su24[ 1 ]-name exp = `ZUI_TEST_O4` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->ms_content-su24[ 1 ]-authorizations[ 1 ]-object exp = `S_START` ).
+  ENDMETHOD.
+
+  METHOD input_job_only.
+    p_jobc = 'ZJOB_TEST'.
+    mo_cut->read_input( ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mv_error ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->ms_content-catalogs ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->ms_content-apps ).
+    cl_abap_unit_assert=>assert_equals( act = lines( mo_cut->ms_content-su24 ) exp = 1 ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->ms_content-su24[ 1 ]-object exp = `SAJC` ).
+  ENDMETHOD.
+
+  METHOD input_json.
+    " the contract with callers: names in camel case; the screen fields are ignored
+    p_srvb = 'ZUI_SCREEN_O4'.
+    p_json = `{"catalogs":[{"id":"ZCAT_JSON"}],` &&
+             `"apps":[{"catalog":"ZCAT_JSON","semanticObject":"ZTest","ui5AppId":"z.test"}],` &&
+             `"su24":[{"object":"G4BA","name":"ZUI_JSON_O4","authorizations":[` &&
+             `{"object":"Z_OBJ","okflag":"Y","fields":[{"field":"ACTVT","values":["03","02"]}]}]}]}`.
+    mo_cut->read_input( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->ms_content-catalogs[ 1 ]-id exp = `ZCAT_JSON` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->ms_content-apps[ 1 ]-semantic_object exp = `ZTest` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->ms_content-apps[ 1 ]-ui5_app_id exp = `z.test` ).
+    cl_abap_unit_assert=>assert_equals( act = lines( mo_cut->ms_content-su24 ) exp = 1 ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_cut->ms_content-su24[ 1 ]-authorizations[ 1 ]-fields[ 1 ]-values
+      exp = VALUE string_table( ( `03` ) ( `02` ) ) ).
+  ENDMETHOD.
+
+  METHOD user_default.
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->user( ) exp = sy-uname ).
+    p_user = 'ZTEST_USER'.
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->user( ) exp = 'ZTEST_USER' ).
+  ENDMETHOD.
+
+  METHOD sap_role.
+    p_role = 'SAP_BC_TEST'.
+    cl_abap_unit_assert=>assert_true( mo_cut->sap_role( ) ).
+    p_role = 'ZSAP_TEST'.
+    cl_abap_unit_assert=>assert_false( mo_cut->sap_role( ) ).
+  ENDMETHOD.
+ENDCLASS.
+
+
+CLASS ltc_su24 DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
+  PUBLIC SECTION.
+    INTERFACES lif_test.
+  PRIVATE SECTION.
+    CONSTANTS: c_hash TYPE usobhash-name VALUE 'TESTHASH0000000000000000000001',
+               c_susk TYPE string VALUE `TESTHASH0000000000000000000001HT`,
+               c_srvb TYPE sobj_name VALUE 'ZUI_TEST_O4'.
+    CLASS-DATA go_sql TYPE REF TO if_osql_test_environment.
+    DATA mo_cut TYPE REF TO lcl_deployer.
+    CLASS-METHODS class_setup.
+    CLASS-METHODS class_teardown.
+    METHODS setup.
+    METHODS given_su24 IMPORTING i_okflag TYPE csequence DEFAULT 'Y' i_field TYPE csequence DEFAULT 'ACTVT'
+                                 i_low TYPE csequence.
+    METHODS given_request IMPORTING i_status TYPE csequence i_date TYPE d DEFAULT '20260110'
+                                    i_function TYPE csequence DEFAULT 'K'.
+    METHODS given_binding IMPORTING i_korrflag TYPE csequence DEFAULT 'X'.
+    METHODS input IMPORTING i_field TYPE csequence DEFAULT 'ACTVT' it_values TYPE string_table
+                  RETURNING VALUE(rs) TYPE lcl_deployer=>ty_su24.
+    METHODS unrecorded RETURNING VALUE(r) TYPE abap_bool.
+    METHODS categories RETURNING VALUE(r) TYPE string.
+    METHODS own_value_stays FOR TESTING.
+    METHODS missing_value_added FOR TESTING.
+    METHODS own_indicator_stays FOR TESTING.
+    METHODS unmaintained_replaced FOR TESTING.
+    METHODS filled_open_field_no_hint FOR TESTING.
+    METHODS star_in_open_field_hint FOR TESTING.
+    METHODS value_replaces_open_entry FOR TESTING.
+    METHODS in_open_request FOR TESTING.
+    METHODS in_released_request FOR TESTING.
+    METHODS unrecorded_no_request FOR TESTING.
+    METHODS recorded_open_request FOR TESTING.
+    METHODS recorded_released_later FOR TESTING.
+    METHODS unrecorded_changed_later FOR TESTING.
+    METHODS unrecorded_transport_of_copies FOR TESTING.
+    METHODS local_package_is_no_finding FOR TESTING.
+    METHODS detect_waiting FOR TESTING.
+    METHODS detect_missing FOR TESTING.
+    METHODS detect_update FOR TESTING.
+    METHODS detect_differs FOR TESTING.
+    METHODS detect_unknown_binding FOR TESTING.
+ENDCLASS.
+
+CLASS ltc_su24 IMPLEMENTATION.
+  METHOD class_setup.
+    go_sql = cl_osql_test_environment=>create( VALUE #(
+      ( 'USOBX_C' ) ( 'USOBT_C' ) ( 'USOBHASH' ) ( 'E070' ) ( 'E071' ) ( 'TADIR' ) ( 'TDEVC' ) ) ).
+  ENDMETHOD.
+
+  METHOD class_teardown.
+    go_sql->destroy( ).
+  ENDMETHOD.
+
+  METHOD setup.
+    go_sql->clear_doubles( ).
+    p_trkorr = 'TSTK900001'.
+    p_nodisp = abap_true.
+    CLEAR p_facnac.
+    mo_cut = NEW #( ).
+  ENDMETHOD.
+
+  METHOD given_su24.
+    DATA lt_x TYPE STANDARD TABLE OF usobx_c WITH EMPTY KEY.
+    DATA lt_t TYPE STANDARD TABLE OF usobt_c WITH EMPTY KEY.
+    lt_x = VALUE #( ( name = c_hash type = 'HT' object = 'Z_OBJ' okflag = i_okflag
+                      moddate = '20260105' modtime = '120000' ) ).
+    lt_t = VALUE #( ( name = c_hash type = 'HT' object = 'Z_OBJ' field = i_field low = i_low
+                      moddate = '20260105' modtime = '120000' ) ).
+    go_sql->insert_test_data( lt_x ).
+    go_sql->insert_test_data( lt_t ).
+  ENDMETHOD.
+
+  METHOD given_request.
+    " the entry stands in the task of the request
+    DATA lt_e070 TYPE STANDARD TABLE OF e070 WITH EMPTY KEY.
+    DATA lt_e071 TYPE STANDARD TABLE OF e071 WITH EMPTY KEY.
+    lt_e070 = VALUE #( ( trkorr = 'TSTK900002' strkorr = 'TSTK900001' trstatus = i_status trfunction = i_function
+                         as4date = i_date as4time = '120000' ) ).
+    lt_e071 = VALUE #( ( trkorr = 'TSTK900002' as4pos = 1 pgmid = 'R3TR' object = 'SUSK' obj_name = c_susk ) ).
+    go_sql->insert_test_data( lt_e070 ).
+    go_sql->insert_test_data( lt_e071 ).
+  ENDMETHOD.
+
+  METHOD given_binding.
+    DATA lt_tadir TYPE STANDARD TABLE OF tadir WITH EMPTY KEY.
+    DATA lt_tdevc TYPE STANDARD TABLE OF tdevc WITH EMPTY KEY.
+    DATA lt_hash  TYPE STANDARD TABLE OF usobhash WITH EMPTY KEY.
+    lt_tadir = VALUE #( ( pgmid = 'R3TR' object = 'G4BA' obj_name = c_srvb devclass = 'ZTEST' ) ).
+    lt_tdevc = VALUE #( ( devclass = 'ZTEST' korrflag = i_korrflag ) ).
+    lt_hash  = VALUE #( ( name = c_hash type = 'HT' pgmid = 'R3TR' object = 'G4BA' obj_name = c_srvb ) ).
+    go_sql->insert_test_data( lt_tadir ).
+    go_sql->insert_test_data( lt_tdevc ).
+    go_sql->insert_test_data( lt_hash ).
+  ENDMETHOD.
+
+  METHOD input.
+    rs = VALUE #( object = `G4BA` name = c_srvb
+                  authorizations = VALUE #( ( object = `Z_OBJ` okflag = `Y`
+                                              fields = VALUE #( ( field = i_field values = it_values ) ) ) ) ).
+  ENDMETHOD.
+
+  METHOD unrecorded.
+    r = mo_cut->su24_unrecorded( i_object = 'G4BA' i_name = c_srvb i_hash = c_hash i_type = 'HT' ).
+  ENDMETHOD.
+
+  METHOD categories.
+    mo_cut->detect( ).
+    LOOP AT mo_cut->mt_rows INTO DATA(ls_row).
+      r = |{ r }{ ls_row-category } |.
+    ENDLOOP.
+    r = condense( r ).
+  ENDMETHOD.
+
+  METHOD own_value_stays.
+    given_su24( i_low = '06' ).
+    mo_cut->su24_merge( EXPORTING is_su24 = input( it_values = VALUE #( ( `03` ) ) ) i_name = c_hash i_type = 'HT'
+                        IMPORTING et_t = DATA(lt_t) et_add = DATA(lt_add) et_hint = DATA(lt_hint) ).
+    cl_abap_unit_assert=>assert_true( xsdbool( line_exists( lt_t[ field = 'ACTVT' low = '06' ] ) ) ).
+    cl_abap_unit_assert=>assert_true( xsdbool( line_exists( lt_t[ field = 'ACTVT' low = '03' ] ) ) ).
+    cl_abap_unit_assert=>assert_equals( act = lt_add exp = VALUE string_table( ( `Z_OBJ-ACTVT=03` ) ) ).
+    cl_abap_unit_assert=>assert_equals( act = lt_hint exp = VALUE string_table( ( `Z_OBJ-ACTVT=06` ) ) ).
+  ENDMETHOD.
+
+  METHOD missing_value_added.
+    given_su24( i_low = '03' ).
+    mo_cut->su24_merge( EXPORTING is_su24 = input( it_values = VALUE #( ( `03` ) ( `02` ) ) ) i_name = c_hash i_type = 'HT'
+                        IMPORTING et_t = DATA(lt_t) et_add = DATA(lt_add) et_hint = DATA(lt_hint) ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_t ) exp = 2 ).
+    cl_abap_unit_assert=>assert_equals( act = lt_add exp = VALUE string_table( ( `Z_OBJ-ACTVT=02` ) ) ).
+    cl_abap_unit_assert=>assert_initial( lt_hint ).
+  ENDMETHOD.
+
+  METHOD own_indicator_stays.
+    given_su24( i_okflag = 'N' i_low = '03' ).
+    mo_cut->su24_merge( EXPORTING is_su24 = input( it_values = VALUE #( ( `02` ) ) ) i_name = c_hash i_type = 'HT'
+                        IMPORTING et_x = DATA(lt_x) et_add = DATA(lt_add) et_hint = DATA(lt_hint) ).
+    cl_abap_unit_assert=>assert_equals( act = lt_x[ object = 'Z_OBJ' ]-okflag exp = 'N' ).
+    cl_abap_unit_assert=>assert_initial( lt_add ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_hint ) exp = 1 ).
+  ENDMETHOD.
+
+  METHOD unmaintained_replaced.
+    given_su24( i_okflag = 'U' i_low = '03' ).
+    mo_cut->su24_merge( EXPORTING is_su24 = input( it_values = VALUE #( ( `03` ) ) ) i_name = c_hash i_type = 'HT'
+                        IMPORTING et_x = DATA(lt_x) et_add = DATA(lt_add) ).
+    cl_abap_unit_assert=>assert_equals( act = lt_x[ object = 'Z_OBJ' ]-okflag exp = 'Y' ).
+    cl_abap_unit_assert=>assert_not_initial( lt_add ).
+  ENDMETHOD.
+
+  METHOD filled_open_field_no_hint.
+    given_su24( i_field = 'ZFIELD' i_low = 'A' ).
+    mo_cut->su24_merge( EXPORTING is_su24 = input( i_field = 'ZFIELD' it_values = VALUE #( ) ) i_name = c_hash i_type = 'HT'
+                        IMPORTING et_add = DATA(lt_add) et_hint = DATA(lt_hint) ).
+    cl_abap_unit_assert=>assert_initial( lt_add ).
+    cl_abap_unit_assert=>assert_initial( lt_hint ).
+  ENDMETHOD.
+
+  METHOD star_in_open_field_hint.
+    given_su24( i_field = 'ZFIELD' i_low = '*' ).
+    mo_cut->su24_merge( EXPORTING is_su24 = input( i_field = 'ZFIELD' it_values = VALUE #( ) ) i_name = c_hash i_type = 'HT'
+                        IMPORTING et_hint = DATA(lt_hint) ).
+    cl_abap_unit_assert=>assert_equals( act = lt_hint exp = VALUE string_table( ( `Z_OBJ-ZFIELD=*` ) ) ).
+  ENDMETHOD.
+
+  METHOD value_replaces_open_entry.
+    given_su24( i_low = '' ).
+    mo_cut->su24_merge( EXPORTING is_su24 = input( it_values = VALUE #( ( `03` ) ) ) i_name = c_hash i_type = 'HT'
+                        IMPORTING et_t = DATA(lt_t) ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_t ) exp = 1 ).
+    cl_abap_unit_assert=>assert_true( xsdbool( line_exists( lt_t[ field = 'ACTVT' low = '03' ] ) ) ).
+  ENDMETHOD.
+
+  METHOD in_open_request.
+    given_request( i_status = 'D' ).
+    cl_abap_unit_assert=>assert_true( mo_cut->su24_in_request( c_susk ) ).
+    p_trkorr = 'TSTK900099'.
+    cl_abap_unit_assert=>assert_false( act = mo_cut->su24_in_request( c_susk ) msg = 'entry of another request' ).
+  ENDMETHOD.
+
+  METHOD in_released_request.
+    given_request( i_status = 'R' ).
+    cl_abap_unit_assert=>assert_false( mo_cut->su24_in_request( c_susk ) ).
+  ENDMETHOD.
+
+  METHOD unrecorded_no_request.
+    given_binding( ).
+    given_su24( i_low = '03' ).
+    cl_abap_unit_assert=>assert_true( unrecorded( ) ).
+  ENDMETHOD.
+
+  METHOD recorded_open_request.
+    given_binding( ).
+    given_su24( i_low = '03' ).
+    given_request( i_status = 'D' i_date = '20260101' ).
+    cl_abap_unit_assert=>assert_false( unrecorded( ) ).
+  ENDMETHOD.
+
+  METHOD recorded_released_later.
+    given_binding( ).
+    given_su24( i_low = '03' ).
+    given_request( i_status = 'R' i_date = '20260110' ).
+    cl_abap_unit_assert=>assert_false( unrecorded( ) ).
+  ENDMETHOD.
+
+  METHOD unrecorded_changed_later.
+    given_binding( ).
+    given_su24( i_low = '03' ).
+    given_request( i_status = 'R' i_date = '20260101' ).
+    cl_abap_unit_assert=>assert_true( unrecorded( ) ).
+  ENDMETHOD.
+
+  METHOD unrecorded_transport_of_copies.
+    given_binding( ).
+    given_su24( i_low = '03' ).
+    given_request( i_status = 'R' i_date = '20260110' i_function = 'T' ).
+    cl_abap_unit_assert=>assert_true( unrecorded( ) ).
+  ENDMETHOD.
+
+  METHOD local_package_is_no_finding.
+    given_binding( i_korrflag = '' ).
+    given_su24( i_low = '03' ).
+    cl_abap_unit_assert=>assert_false( unrecorded( ) ).
+  ENDMETHOD.
+
+  METHOD detect_waiting.
+    DATA lt_tadir TYPE STANDARD TABLE OF tadir WITH EMPTY KEY.
+    lt_tadir = VALUE #( ( pgmid = 'R3TR' object = 'G4BA' obj_name = c_srvb devclass = 'ZTEST' ) ).
+    go_sql->insert_test_data( lt_tadir ).
+    mo_cut->ms_content-su24 = VALUE #( ( input( it_values = VALUE #( ( `03` ) ) ) ) ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `SU24_WAITING` ).
+  ENDMETHOD.
+
+  METHOD detect_missing.
+    given_binding( ).
+    mo_cut->ms_content-su24 = VALUE #( ( input( it_values = VALUE #( ( `03` ) ) ) ) ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `SU24_MISSING` ).
+  ENDMETHOD.
+
+  METHOD detect_update.
+    " a value of the input is missing, or everything is there but in no request
+    given_binding( ).
+    given_su24( i_low = '03' ).
+    mo_cut->ms_content-su24 = VALUE #( ( input( it_values = VALUE #( ( `03` ) ( `02` ) ) ) ) ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `SU24_UPDATE` ).
+    CLEAR mo_cut->mt_rows.
+    mo_cut->ms_content-su24 = VALUE #( ( input( it_values = VALUE #( ( `03` ) ) ) ) ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `SU24_UPDATE` ).
+    CLEAR mo_cut->mt_rows.
+    given_request( i_status = 'D' ).
+    cl_abap_unit_assert=>assert_initial( categories( ) ).
+  ENDMETHOD.
+
+  METHOD detect_differs.
+    given_binding( ).
+    given_su24( i_low = '*' ).
+    given_request( i_status = 'D' ).
+    mo_cut->ms_content-su24 = VALUE #( ( input( it_values = VALUE #( ( `03` ) ) ) ) ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `SU24_DIFFERS` ).
+    cl_abap_unit_assert=>assert_initial( act = mo_cut->mt_rows[ 1 ]-action msg = 'hint only' ).
+  ENDMETHOD.
+
+  METHOD detect_unknown_binding.
+    " documents today's behaviour: a binding that does not exist gives no row
+    mo_cut->ms_content-su24 = VALUE #( ( input( it_values = VALUE #( ( `03` ) ) ) ) ).
+    cl_abap_unit_assert=>assert_initial( categories( ) ).
+  ENDMETHOD.
+ENDCLASS.
+
+
+CLASS ltc_role DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
+  PUBLIC SECTION.
+    INTERFACES lif_test.
+  PRIVATE SECTION.
+    CONSTANTS: c_hash TYPE usobhash-name VALUE 'TESTHASH0000000000000000000002',
+               c_job  TYPE sobj_name VALUE 'ZJOB_TEST'.
+    CLASS-DATA go_sql TYPE REF TO if_osql_test_environment.
+    DATA mo_cut TYPE REF TO lcl_deployer.
+    CLASS-METHODS class_setup.
+    CLASS-METHODS class_teardown.
+    METHODS setup.
+    METHODS given_role IMPORTING i_mark TYPE csequence DEFAULT lcl_deployer=>c_role_mark.
+    METHODS given_value IMPORTING i_low TYPE csequence i_modified TYPE csequence DEFAULT 'S'
+                                  i_deleted TYPE csequence DEFAULT ''.
+    METHODS given_job_in_menu IMPORTING i_exists TYPE abap_bool.
+    METHODS given_proposal IMPORTING i_low TYPE csequence.
+    METHODS given_assignment.
+    METHODS given_profile.
+    METHODS categories RETURNING VALUE(r) TYPE string.
+    METHODS mark_of_this_report FOR TESTING.
+    METHODS open_field_named FOR TESTING.
+    METHODS open_field_deactivated FOR TESTING.
+    METHODS lost_value_named FOR TESTING.
+    METHODS lost_not_if_proposed FOR TESTING.
+    METHODS lost_not_if_in_input FOR TESTING.
+    METHODS lost_not_if_changed_in_pfcg FOR TESTING.
+    METHODS dead_job_leaves FOR TESTING.
+    METHODS existing_job_is_not_dead FOR TESTING.
+    METHODS dead_job_stays_in_other_role FOR TESTING.
+    METHODS uninstall_own_role FOR TESTING.
+    METHODS uninstall_part_keeps_role FOR TESTING.
+    METHODS uninstall_part_keeps_user FOR TESTING.
+    METHODS uninstall_user FOR TESTING.
+    METHODS uninstall_sap_role FOR TESTING.
+    METHODS user_waits_for_role FOR TESTING.
+    METHODS user_not_assigned FOR TESTING.
+    METHODS user_without_profile_entry FOR TESTING.
+    METHODS user_role_with_open_fields FOR TESTING.
+ENDCLASS.
+
+CLASS ltc_role IMPLEMENTATION.
+  METHOD class_setup.
+    go_sql = cl_osql_test_environment=>create( VALUE #(
+      ( 'AGR_DEFINE' ) ( 'AGR_TEXTS' ) ( 'AGR_1251' ) ( 'AGR_1252' ) ( 'AGR_1016' ) ( 'AGR_BUFFI' ) ( 'AGR_HIER' )
+      ( 'AGR_TCODES' ) ( 'AGR_USERS' ) ( 'USR10' ) ( 'UST04' ) ( 'USOBHASH' ) ( 'USOBX_C' ) ( 'USOBT_C' ) ( 'USOBX' )
+      ( 'USOBT' ) ( 'TADIR' ) ) ).
+  ENDMETHOD.
+
+  METHOD class_teardown.
+    go_sql->destroy( ).
+  ENDMETHOD.
+
+  METHOD setup.
+    go_sql->clear_doubles( ).
+    CLEAR: p_part, p_bcat, p_sbas.
+    p_role = 'ZTEST_ROLE'.
+    p_user = 'ZTEST_USER'.
+    mo_cut = NEW #( ).
+  ENDMETHOD.
+
+  METHOD given_role.
+    DATA lt_define TYPE STANDARD TABLE OF agr_define WITH EMPTY KEY.
+    DATA lt_texts  TYPE STANDARD TABLE OF agr_texts WITH EMPTY KEY.
+    lt_define = VALUE #( ( mandt = sy-mandt agr_name = p_role ) ).
+    lt_texts  = VALUE #( ( mandt = sy-mandt agr_name = p_role spras = 'E' line = '00001' text = i_mark ) ).
+    go_sql->insert_test_data( lt_define ).
+    go_sql->insert_test_data( lt_texts ).
+  ENDMETHOD.
+
+  METHOD given_value.
+    DATA lt_values TYPE STANDARD TABLE OF agr_1251 WITH EMPTY KEY.
+    lt_values = VALUE #( ( mandt = sy-mandt agr_name = p_role counter = '000001' object = 'Z_OBJ' field = 'ACTVT'
+                           low = i_low modified = i_modified deleted = i_deleted ) ).
+    go_sql->insert_test_data( lt_values ).
+  ENDMETHOD.
+
+  METHOD given_job_in_menu.
+    DATA lt_menu  TYPE STANDARD TABLE OF agr_buffi WITH EMPTY KEY.
+    DATA lt_hash  TYPE STANDARD TABLE OF usobhash WITH EMPTY KEY.
+    DATA lt_tadir TYPE STANDARD TABLE OF tadir WITH EMPTY KEY.
+    lt_menu = VALUE #( ( mandt = sy-mandt agr_name = p_role object_id = 5
+                         url = |OT{ 'SERVICE' WIDTH = 20 }{ c_hash WIDTH = 30 }HT| ) ).
+    lt_hash = VALUE #( ( name = c_hash type = 'HT' pgmid = 'R3TR' object = 'SAJC' obj_name = c_job ) ).
+    go_sql->insert_test_data( lt_menu ).
+    go_sql->insert_test_data( lt_hash ).
+    IF i_exists = abap_true.
+      lt_tadir = VALUE #( ( pgmid = 'R3TR' object = 'SAJC' obj_name = c_job devclass = 'ZTEST' ) ).
+      go_sql->insert_test_data( lt_tadir ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD given_proposal.
+    DATA lt_x TYPE STANDARD TABLE OF usobx_c WITH EMPTY KEY.
+    DATA lt_t TYPE STANDARD TABLE OF usobt_c WITH EMPTY KEY.
+    lt_x = VALUE #( ( name = c_hash type = 'HT' object = 'Z_OBJ' okflag = 'Y' ) ).
+    lt_t = VALUE #( ( name = c_hash type = 'HT' object = 'Z_OBJ' field = 'ACTVT' low = i_low ) ).
+    go_sql->insert_test_data( lt_x ).
+    go_sql->insert_test_data( lt_t ).
+  ENDMETHOD.
+
+  METHOD given_assignment.
+    DATA lt_users TYPE STANDARD TABLE OF agr_users WITH EMPTY KEY.
+    lt_users = VALUE #( ( mandt = sy-mandt agr_name = p_role uname = p_user from_dat = '20200101' to_dat = '99991231' ) ).
+    go_sql->insert_test_data( lt_users ).
+  ENDMETHOD.
+
+  METHOD given_profile.
+    DATA lt_1016  TYPE STANDARD TABLE OF agr_1016 WITH EMPTY KEY.
+    DATA lt_usr10 TYPE STANDARD TABLE OF usr10 WITH EMPTY KEY.
+    lt_1016  = VALUE #( ( mandt = sy-mandt agr_name = p_role counter = '001' profile = 'T-TEST01' ) ).
+    lt_usr10 = VALUE #( ( mandt = sy-mandt profn = 'T-TEST01' aktps = 'A' ) ).
+    go_sql->insert_test_data( lt_1016 ).
+    go_sql->insert_test_data( lt_usr10 ).
+  ENDMETHOD.
+
+  METHOD categories.
+    LOOP AT mo_cut->mt_rows INTO DATA(ls_row).
+      r = |{ r }{ ls_row-category } |.
+    ENDLOOP.
+    r = condense( r ).
+  ENDMETHOD.
+
+  METHOD mark_of_this_report.
+    given_role( ).
+    cl_abap_unit_assert=>assert_true( mo_cut->role_by_deployer( ) ).
+    p_role = 'ZTEST_OTHER'.
+    given_role( i_mark = 'Sales clerk' ).
+    cl_abap_unit_assert=>assert_false( mo_cut->role_by_deployer( ) ).
+  ENDMETHOD.
+
+  METHOD open_field_named.
+    given_value( i_low = '' ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->open_fields( ) exp = VALUE string_table( ( `Z_OBJ-ACTVT` ) ) ).
+  ENDMETHOD.
+
+  METHOD open_field_deactivated.
+    given_value( i_low = '' i_deleted = 'X' ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->open_fields( ) ).
+  ENDMETHOD.
+
+  METHOD lost_value_named.
+    given_job_in_menu( abap_true ).
+    given_value( i_low = '06' ).
+    given_proposal( '03' ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->lost_values( ) exp = VALUE string_table( ( `Z_OBJ-ACTVT=06` ) ) ).
+  ENDMETHOD.
+
+  METHOD lost_not_if_proposed.
+    given_job_in_menu( abap_true ).
+    given_value( i_low = '06' ).
+    given_proposal( '06' ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->lost_values( ) ).
+  ENDMETHOD.
+
+  METHOD lost_not_if_in_input.
+    " step Developer of the same run adds it to SU24
+    given_value( i_low = '06' ).
+    mo_cut->ms_content-su24 = VALUE #( ( object = `SAJC` name = c_job authorizations = VALUE #(
+      ( object = `Z_OBJ` okflag = `Y` fields = VALUE #( ( field = `ACTVT` values = VALUE #( ( `06` ) ) ) ) ) ) ) ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->lost_values( ) ).
+  ENDMETHOD.
+
+  METHOD lost_not_if_changed_in_pfcg.
+    given_value( i_low = '06' i_modified = 'M' ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->lost_values( ) ).
+  ENDMETHOD.
+
+  METHOD dead_job_leaves.
+    given_role( ).
+    given_job_in_menu( abap_false ).
+    DATA(lt_dead) = mo_cut->dead_jobs( ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_dead ) exp = 1 ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->job_names( lt_dead ) exp = `ZJOB_TEST` ).
+  ENDMETHOD.
+
+  METHOD existing_job_is_not_dead.
+    given_role( ).
+    given_job_in_menu( abap_true ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->dead_jobs( ) ).
+  ENDMETHOD.
+
+  METHOD dead_job_stays_in_other_role.
+    given_role( i_mark = 'Sales clerk' ).
+    given_job_in_menu( abap_false ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->dead_jobs( ) ).
+  ENDMETHOD.
+
+  METHOD uninstall_own_role.
+    given_role( ).
+    mo_cut->detect_uninstall_role( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `UNINST_ROLE` ).
+  ENDMETHOD.
+
+  METHOD uninstall_part_keeps_role.
+    p_part = abap_true.
+    given_role( ).
+    given_job_in_menu( abap_true ).
+    mo_cut->ms_content-su24 = VALUE #( ( object = `SAJC` name = c_job ) ).
+    mo_cut->detect_uninstall_role( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `UNINST_MENU` ).
+  ENDMETHOD.
+
+  METHOD uninstall_part_keeps_user.
+    p_part = abap_true.
+    given_role( ).
+    given_assignment( ).
+    mo_cut->detect_uninstall_user( ).
+    cl_abap_unit_assert=>assert_initial( categories( ) ).
+  ENDMETHOD.
+
+  METHOD uninstall_user.
+    given_role( ).
+    given_assignment( ).
+    mo_cut->detect_uninstall_user( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `UNINST_USER` ).
+    " the role itself goes in the same run, and the assignments with it
+    CLEAR mo_cut->mt_rows.
+    p_sbas = abap_true.
+    mo_cut->detect_uninstall_user( ).
+    cl_abap_unit_assert=>assert_initial( categories( ) ).
+  ENDMETHOD.
+
+  METHOD uninstall_sap_role.
+    p_role = 'SAP_TEST'.
+    given_role( i_mark = 'SAP role' ).
+    mo_cut->detect_uninstall_role( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_FOREIGN` ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mt_rows[ 1 ]-action ).
+  ENDMETHOD.
+
+  METHOD user_waits_for_role.
+    mo_cut->detect_user( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `USER_WAITING` ).
+  ENDMETHOD.
+
+  METHOD user_not_assigned.
+    given_role( ).
+    mo_cut->detect_user( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `USER_ASSIGN` ).
+  ENDMETHOD.
+
+  METHOD user_without_profile_entry.
+    " assigned, but the generated profile is not in the user master
+    given_role( ).
+    given_assignment( ).
+    given_profile( ).
+    mo_cut->detect_user( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `USER_ASSIGN` ).
+  ENDMETHOD.
+
+  METHOD user_role_with_open_fields.
+    " no profile generated yet: nothing to compare
+    given_role( ).
+    given_assignment( ).
+    mo_cut->detect_user( ).
+    cl_abap_unit_assert=>assert_initial( categories( ) ).
+  ENDMETHOD.
+ENDCLASS.
