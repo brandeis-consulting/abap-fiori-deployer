@@ -3307,7 +3307,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `No transport, nothing to reverse.`
       WHEN 'BCAT_FOREIGN'  THEN `Hint only: P_BCAT exists as cross-client business catalog (configuration layer). The ` &&
                                 `page builder API records such a change only with a dialog, so it is not changed: ` &&
-                                `maintain it in /UI2/FLPCM_CONF.`
+                                `maintain it in /UI2/FLPCM_CONF. A technical catalog in the role stays until P_BCAT ` &&
+                                `references all its tiles and target mappings.`
       WHEN 'USER_ASSIGN'   THEN `Assigns P_ROLE to P_USER (added, valid from today, other roles stay; ` &&
                                 `PRGN_RFC_ADD_USERS), user comparison for the role (RHAUTUPD_NEW, like PFUD); the ` &&
                                 `launchpad caches are cleared at the end of the run (LP_CACHE). Changes the authorizations of that user, ` &&
@@ -3716,6 +3717,13 @@ CLASS ltc_su24 DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
     METHODS detect_update FOR TESTING.
     METHODS detect_differs FOR TESTING.
     METHODS detect_unknown_binding FOR TESTING.
+    METHODS write_not_in_input FOR TESTING.
+    METHODS write_without_hash FOR TESTING.
+    METHODS write_test_run FOR TESTING.
+    METHODS write_test_run_local FOR TESTING.
+    METHODS write_test_run_no_request FOR TESTING.
+    METHODS write_only_recording FOR TESTING.
+    METHODS write_only_recording_fails FOR TESTING.
 ENDCLASS.
 
 CLASS ltc_su24 IMPLEMENTATION.
@@ -3786,6 +3794,63 @@ CLASS ltc_su24 IMPLEMENTATION.
       r = |{ r }{ ls_row-category } |.
     ENDLOOP.
     r = condense( r ).
+  ENDMETHOD.
+
+  METHOD write_not_in_input.
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_su24( i_object = 'G4BA' i_name = c_srvb i_test = abap_true )
+                                         exp = 'ERROR*not in the input' ).
+    cl_abap_unit_assert=>assert_true( mo_cut->mv_failed ).
+  ENDMETHOD.
+
+  METHOD write_without_hash.
+    mo_cut->ms_content-su24 = VALUE #( ( input( it_values = VALUE #( ( `03` ) ) ) ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_su24( i_object = 'G4BA' i_name = c_srvb i_test = abap_true )
+                                         exp = 'ERROR*USOBHASH*' ).
+    cl_abap_unit_assert=>assert_true( mo_cut->mv_failed ).
+  ENDMETHOD.
+
+  METHOD write_test_run.
+    given_binding( ).
+    mo_cut->ms_content-su24 = VALUE #( ( input( it_values = VALUE #( ( `03` ) ) ) ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_su24( i_object = 'G4BA' i_name = c_srvb i_test = abap_true )
+                                         exp = 'Add Z_OBJ*record in TSTK900001' ).
+  ENDMETHOD.
+
+  METHOD write_test_run_local.
+    given_binding( i_korrflag = '' ).
+    mo_cut->ms_content-su24 = VALUE #( ( input( it_values = VALUE #( ( `03` ) ) ) ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_su24( i_object = 'G4BA' i_name = c_srvb i_test = abap_true )
+                                         exp = 'Add Z_OBJ*not recorded (package ZTEST*' ).
+  ENDMETHOD.
+
+  METHOD write_test_run_no_request.
+    CLEAR p_trkorr.
+    given_binding( ).
+    mo_cut->ms_content-su24 = VALUE #( ( input( it_values = VALUE #( ( `03` ) ) ) ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_su24( i_object = 'G4BA' i_name = c_srvb i_test = abap_true )
+                                         exp = 'Add Z_OBJ*P_TRKORR is empty*' ).
+  ENDMETHOD.
+
+  METHOD write_only_recording.
+    " values complete, entry in the request: SU24 is not written again
+    given_binding( ).
+    given_su24( i_low = '03' ).
+    given_request( 'D' ).
+    mo_cut->ms_content-su24 = VALUE #( ( input( it_values = VALUE #( ( `03` ) ) ) ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_su24( i_object = 'G4BA' i_name = c_srvb i_test = abap_false )
+                                         exp = '*unchanged, recorded in TSTK900001' ).
+    cl_abap_unit_assert=>assert_false( mo_cut->mv_failed ).
+  ENDMETHOD.
+
+  METHOD write_only_recording_fails.
+    " nothing to write and no request: the values would stay unrecorded
+    CLEAR p_trkorr.
+    given_binding( ).
+    given_su24( i_low = '03' ).
+    mo_cut->ms_content-su24 = VALUE #( ( input( it_values = VALUE #( ( `03` ) ) ) ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_su24( i_object = 'G4BA' i_name = c_srvb i_test = abap_false )
+                                         exp = 'ERROR*unchanged*P_TRKORR is empty*' ).
+    cl_abap_unit_assert=>assert_true( mo_cut->mv_failed ).
   ENDMETHOD.
 
   METHOD own_value_stays.
@@ -4630,5 +4695,721 @@ CLASS ltc_launchpad IMPLEMENTATION.
                                                                    i_test = abap_false )
                                         exp = `Gone already` ).
     cl_abap_unit_assert=>assert_false( mo_cut->mv_failed ).
+  ENDMETHOD.
+ENDCLASS.
+
+
+" the steps as a whole in a test run: what they find and say. Nothing here changes a system
+CLASS ltc_steps DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
+  PUBLIC SECTION.
+    INTERFACES lif_test.
+  PRIVATE SECTION.
+    CONSTANTS: c_tech TYPE string VALUE 'ZTEST_TC',
+               c_hash TYPE usobhash-name VALUE 'TESTHASH0000000000000000000003',
+               c_job  TYPE sobj_name VALUE 'ZJOB_TEST'.
+    CLASS-DATA go_sql TYPE REF TO if_osql_test_environment.
+    DATA mo_cut TYPE REF TO lcl_deployer.
+    CLASS-METHODS class_setup.
+    CLASS-METHODS class_teardown.
+    METHODS setup.
+    METHODS teardown.
+    METHODS input_catalog.
+    METHODS input_job IMPORTING it_values TYPE string_table OPTIONAL.
+    METHODS given_catalog.
+    METHODS given_app.
+    METHODS given_role IMPORTING i_mark TYPE csequence DEFAULT lcl_deployer=>c_role_mark.
+    METHODS given_catalog_in_menu.
+    METHODS given_menu_time IMPORTING i_date TYPE d DEFAULT '20260102'.
+    METHODS given_job.
+    METHODS given_job_in_menu.
+    METHODS given_proposal IMPORTING i_low TYPE csequence.
+    METHODS given_role_value IMPORTING i_low TYPE csequence i_counter TYPE csequence DEFAULT '000001'.
+    METHODS given_profile.
+    METHODS given_active_value IMPORTING i_low TYPE csequence.
+    METHODS given_client IMPORTING i_recording TYPE csequence.
+    METHODS given_package IMPORTING i_korrflag TYPE csequence.
+    METHODS categories RETURNING VALUE(r) TYPE string.
+    METHODS test_run_of IMPORTING i_category TYPE csequence i_object TYPE csequence DEFAULT ''
+                                  i_name TYPE csequence DEFAULT '' RETURNING VALUE(r) TYPE string.
+    METHODS exported RETURNING VALUE(rt) TYPE lcl_deployer=>tt_row.
+
+    METHODS basis_without_content FOR TESTING.
+    METHODS basis_without_role FOR TESTING.
+    METHODS basis_job_without_role FOR TESTING.
+    METHODS role_new FOR TESTING.
+    METHODS role_not_to_be_created FOR TESTING.
+    METHODS role_waits_for_catalog FOR TESTING.
+    METHODS role_after_catalog_of_test_run FOR TESTING.
+    METHODS role_waits_for_job FOR TESTING.
+    METHODS role_sap FOR TESTING.
+    METHODS role_complete FOR TESTING.
+    METHODS role_lacks_catalog FOR TESTING.
+    METHODS role_lacks_job FOR TESTING.
+    METHODS role_with_dead_job FOR TESTING.
+    METHODS role_older_than_app FOR TESTING.
+    METHODS role_two_catalogs FOR TESTING.
+    METHODS role_without_profile FOR TESTING.
+    METHODS role_lacks_object FOR TESTING.
+    METHODS role_lacks_value FOR TESTING.
+    METHODS role_open_field FOR TESTING.
+    METHODS role_open_field_has_value FOR TESTING.
+    METHODS role_surplus FOR TESTING.
+    METHODS role_stale FOR TESTING.
+    METHODS role_test_text FOR TESTING.
+    METHODS role_test_text_jobs FOR TESTING.
+    METHODS job_deletes FOR TESTING.
+    METHODS recording_without_request FOR TESTING.
+    METHODS recording_not_in_this_client FOR TESTING.
+    METHODS recording_in_request FOR TESTING.
+    METHODS recording_missed FOR TESTING.
+    METHODS uninstall_finds_all FOR TESTING.
+    METHODS uninstall_nothing_there FOR TESTING.
+    METHODS uninstall_other_origin FOR TESTING.
+    METHODS test_run_launchpad FOR TESTING.
+    METHODS test_run_role_and_user FOR TESTING.
+    METHODS local_package_no_request FOR TESTING.
+    METHODS recording_package_request FOR TESTING.
+    METHODS cache_only_after_change FOR TESTING.
+    METHODS cache_preview FOR TESTING.
+    METHODS run_broken_json FOR TESTING.
+    METHODS run_cache_only FOR TESTING.
+    METHODS step_not_selected FOR TESTING.
+    METHODS step_named_in_row FOR TESTING.
+    METHODS every_category_explained FOR TESTING.
+    METHODS exception_text_plain FOR TESTING.
+    METHODS second_run_changes_nothing FOR TESTING.
+ENDCLASS.
+
+
+CLASS ltc_steps IMPLEMENTATION.
+  METHOD class_setup.
+    go_sql = cl_osql_test_environment=>create( VALUE #(
+      ( 'AGR_DEFINE' ) ( 'AGR_TEXTS' ) ( 'AGR_1251' ) ( 'AGR_1252' ) ( 'AGR_1016' ) ( 'AGR_BUFFI' ) ( 'AGR_HIER' )
+      ( 'AGR_TCODES' ) ( 'AGR_USERS' ) ( 'AGR_TIMEB' ) ( 'USR10' ) ( 'UST04' ) ( 'UST10S' ) ( 'UST12' ) ( 'USOBHASH' )
+      ( 'USOBX_C' ) ( 'USOBT_C' ) ( 'USOBX' ) ( 'USOBT' ) ( 'TADIR' ) ( 'TDEVC' ) ( 'E070' ) ( 'E071' ) ( 'T000' )
+      ( 'TTZCU' ) ( 'SUI_TM_MM_CAT' ) ( 'SUI_TM_MM_APP' ) ( '/UI2/PB_C_CHIP' ) ( '/UI2/PB_C_CHIPM' )
+      ( '/UI2/PB_C_PAGE' ) ( '/UI2/PB_C_PAGEM' ) ) ).
+  ENDMETHOD.
+
+  METHOD class_teardown.
+    go_sql->destroy( ).
+  ENDMETHOD.
+
+  METHOD setup.
+    DATA lt_zone TYPE STANDARD TABLE OF ttzcu WITH EMPTY KEY.
+    go_sql->clear_doubles( ).
+    lt_zone = VALUE #( ( client = sy-mandt tzonesys = 'UTC' ) ).
+    go_sql->insert_test_data( lt_zone ).
+    CLEAR: p_json, p_item, p_part, p_uninst, p_cache, p_nocach, p_bcat, p_newbct, p_rltrk, p_rolds,
+           p_sdev, p_sbas, p_susr.
+    p_role   = 'ZTEST_ROLE'.
+    p_user   = 'ZTEST_USER'.
+    p_facnac = 'ZTEST_NAC'.
+    p_trkorr = 'TSTK900001'.
+    p_newrol = abap_true.
+    p_newcat = abap_true.
+    p_nodisp = abap_true.
+    " every test here is a test run
+    p_test   = abap_true.
+    mo_cut = NEW #( ).
+  ENDMETHOD.
+
+  METHOD teardown.
+    FREE MEMORY ID lcl_deployer=>c_memory_id.
+  ENDMETHOD.
+
+  METHOD input_catalog.
+    mo_cut->ms_content-catalogs = VALUE #( ( id = c_tech ) ).
+    mo_cut->ms_content-apps = VALUE #( ( catalog = c_tech semantic_object = `ZObject` action = `manage`
+                                         ui5_app_id = `z.test` bsp = `ZTEST_BSP` ) ).
+  ENDMETHOD.
+
+  METHOD input_job.
+    mo_cut->ms_content-su24 = VALUE #( ( object = `SAJC` name = c_job authorizations = VALUE #(
+      ( object = `Z_OBJ` okflag = `Y` fields = VALUE #( ( field = `ACTVT` values = it_values ) ) ) ) ) ).
+  ENDMETHOD.
+
+  METHOD given_catalog.
+    DATA lt_cat TYPE STANDARD TABLE OF sui_tm_mm_cat WITH EMPTY KEY.
+    lt_cat = VALUE #( ( id = c_tech changed_at = '20260101120000' ) ).
+    go_sql->insert_test_data( lt_cat ).
+  ENDMETHOD.
+
+  METHOD given_app.
+    DATA lt_app TYPE STANDARD TABLE OF sui_tm_mm_app WITH EMPTY KEY.
+    lt_app = VALUE #( ( app_id = 'APP1' cat_id = c_tech sem_obj = 'ZObject' sem_act = 'manage'
+                        changed_at = '20260101120000' ) ).
+    go_sql->insert_test_data( lt_app ).
+  ENDMETHOD.
+
+  METHOD given_role.
+    DATA lt_define TYPE STANDARD TABLE OF agr_define WITH EMPTY KEY.
+    DATA lt_texts  TYPE STANDARD TABLE OF agr_texts WITH EMPTY KEY.
+    lt_define = VALUE #( ( mandt = sy-mandt agr_name = p_role ) ).
+    lt_texts  = VALUE #( ( mandt = sy-mandt agr_name = p_role spras = 'E' line = '00001' text = i_mark ) ).
+    go_sql->insert_test_data( lt_define ).
+    go_sql->insert_test_data( lt_texts ).
+  ENDMETHOD.
+
+  METHOD given_catalog_in_menu.
+    DATA lt_menu TYPE STANDARD TABLE OF agr_buffi WITH EMPTY KEY.
+    lt_menu = VALUE #( ( mandt = sy-mandt agr_name = p_role object_id = 7
+                         url = |X-SAP-UI2-CATALOGPAGE:{ c_tech }| ) ).
+    go_sql->insert_test_data( lt_menu ).
+  ENDMETHOD.
+
+  METHOD given_menu_time.
+    DATA lt_time TYPE STANDARD TABLE OF agr_timeb WITH EMPTY KEY.
+    lt_time = VALUE #( ( mandt = sy-mandt agr_name = p_role change_dat = i_date change_tim = '120000' ) ).
+    go_sql->insert_test_data( lt_time ).
+  ENDMETHOD.
+
+  METHOD given_job.
+    DATA lt_hash  TYPE STANDARD TABLE OF usobhash WITH EMPTY KEY.
+    DATA lt_tadir TYPE STANDARD TABLE OF tadir WITH EMPTY KEY.
+    lt_hash  = VALUE #( ( name = c_hash type = 'HT' pgmid = 'R3TR' object = 'SAJC' obj_name = c_job ) ).
+    lt_tadir = VALUE #( ( pgmid = 'R3TR' object = 'SAJC' obj_name = c_job devclass = 'ZTEST' ) ).
+    go_sql->insert_test_data( lt_hash ).
+    go_sql->insert_test_data( lt_tadir ).
+  ENDMETHOD.
+
+  METHOD given_job_in_menu.
+    DATA lt_menu TYPE STANDARD TABLE OF agr_buffi WITH EMPTY KEY.
+    lt_menu = VALUE #( ( mandt = sy-mandt agr_name = p_role object_id = 5
+                         url = |OT{ 'SERVICE' WIDTH = 20 }{ c_hash WIDTH = 30 }HT| ) ).
+    go_sql->insert_test_data( lt_menu ).
+  ENDMETHOD.
+
+  METHOD given_proposal.
+    DATA lt_x TYPE STANDARD TABLE OF usobx_c WITH EMPTY KEY.
+    DATA lt_t TYPE STANDARD TABLE OF usobt_c WITH EMPTY KEY.
+    lt_x = VALUE #( ( name = c_hash type = 'HT' object = 'Z_OBJ' okflag = 'Y' ) ).
+    lt_t = VALUE #( ( name = c_hash type = 'HT' object = 'Z_OBJ' field = 'ACTVT' low = i_low ) ).
+    go_sql->insert_test_data( lt_x ).
+    go_sql->insert_test_data( lt_t ).
+  ENDMETHOD.
+
+  METHOD given_role_value.
+    DATA lt_values TYPE STANDARD TABLE OF agr_1251 WITH EMPTY KEY.
+    lt_values = VALUE #( ( mandt = sy-mandt agr_name = p_role counter = i_counter object = 'Z_OBJ' field = 'ACTVT'
+                           low = i_low modified = 'S' ) ).
+    go_sql->insert_test_data( lt_values ).
+  ENDMETHOD.
+
+  METHOD given_profile.
+    DATA lt_1016  TYPE STANDARD TABLE OF agr_1016 WITH EMPTY KEY.
+    DATA lt_usr10 TYPE STANDARD TABLE OF usr10 WITH EMPTY KEY.
+    DATA lt_10s   TYPE STANDARD TABLE OF ust10s WITH EMPTY KEY.
+    lt_1016  = VALUE #( ( mandt = sy-mandt agr_name = p_role counter = '001' profile = 'T-TEST01' ) ).
+    lt_usr10 = VALUE #( ( mandt = sy-mandt profn = 'T-TEST01' aktps = 'A' modda = '20260102' ) ).
+    lt_10s   = VALUE #( ( mandt = sy-mandt profn = 'T-TEST01' aktps = 'A' objct = 'Z_OBJ' auth = 'T-TEST0100' ) ).
+    go_sql->insert_test_data( lt_1016 ).
+    go_sql->insert_test_data( lt_usr10 ).
+    go_sql->insert_test_data( lt_10s ).
+  ENDMETHOD.
+
+  METHOD given_active_value.
+    DATA lt_12 TYPE STANDARD TABLE OF ust12 WITH EMPTY KEY.
+    lt_12 = VALUE #( ( mandt = sy-mandt objct = 'Z_OBJ' auth = 'T-TEST0100' aktps = 'A' field = 'ACTVT' von = i_low ) ).
+    go_sql->insert_test_data( lt_12 ).
+  ENDMETHOD.
+
+  METHOD given_client.
+    DATA lt_client TYPE STANDARD TABLE OF t000 WITH EMPTY KEY.
+    lt_client = VALUE #( ( mandt = sy-mandt cccoractiv = i_recording ) ).
+    go_sql->insert_test_data( lt_client ).
+  ENDMETHOD.
+
+  METHOD given_package.
+    DATA lt_tdevc TYPE STANDARD TABLE OF tdevc WITH EMPTY KEY.
+    lt_tdevc = VALUE #( ( devclass = 'ZTEST_NAC' korrflag = i_korrflag ) ).
+    go_sql->insert_test_data( lt_tdevc ).
+  ENDMETHOD.
+
+  METHOD categories.
+    LOOP AT mo_cut->mt_rows INTO DATA(ls_row).
+      r = |{ r }{ ls_row-category } |.
+    ENDLOOP.
+    r = condense( r ).
+  ENDMETHOD.
+
+  METHOD test_run_of.
+    DATA(ls_row) = VALUE lcl_deployer=>ty_row( category = i_category object = i_object obj_name = i_name ).
+    mo_cut->execute( EXPORTING i_test = abap_true CHANGING cs_row = ls_row ).
+    cl_abap_unit_assert=>assert_false( act = ls_row-failed msg = |{ i_category }: { ls_row-result }| ).
+    r = ls_row-result.
+  ENDMETHOD.
+
+  METHOD exported.
+    IMPORT rows = rt FROM MEMORY ID lcl_deployer=>c_memory_id.
+    cl_abap_unit_assert=>assert_subrc( msg = 'no rows for the caller' ).
+  ENDMETHOD.
+
+  METHOD basis_without_content.
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `CONTENT_ERROR` ).
+  ENDMETHOD.
+
+  METHOD basis_without_role.
+    CLEAR p_role.
+    input_catalog( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `CONTENT_ERROR` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*role or a business catalog` ).
+  ENDMETHOD.
+
+  METHOD basis_job_without_role.
+    " a business catalog does not help: there are no apps for it
+    CLEAR p_role.
+    p_bcat = 'ZTEST_BC'.
+    input_job( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `CONTENT_ERROR` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*application job catalog` ).
+  ENDMETHOD.
+
+  METHOD role_new.
+    input_catalog( ).
+    given_catalog( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_UPDATE` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_rows[ 1 ]-info exp = `Role ZTEST_ROLE missing` ).
+  ENDMETHOD.
+
+  METHOD role_not_to_be_created.
+    p_newrol = abap_false.
+    input_catalog( ).
+    given_catalog( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_MISSING` ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mt_rows[ 1 ]-action ).
+  ENDMETHOD.
+
+  METHOD role_waits_for_catalog.
+    input_catalog( ).
+    given_role( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_WAITING` ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mt_rows[ 1 ]-action ).
+  ENDMETHOD.
+
+  METHOD role_after_catalog_of_test_run.
+    " step Developer of this test run would create the catalog
+    input_catalog( ).
+    given_role( ).
+    mo_cut->mt_rows = VALUE #( ( category = 'LP_CATALOG' object = 'UIAC' obj_name = c_tech ) ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `LP_CATALOG ROLE_UPDATE` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 2 ]-info exp = `*created by step Developer first*` ).
+  ENDMETHOD.
+
+  METHOD role_waits_for_job.
+    input_job( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_WAITING` ).
+  ENDMETHOD.
+
+  METHOD role_sap.
+    p_role = 'SAP_TEST'.
+    input_catalog( ).
+    given_catalog( ).
+    given_role( i_mark = 'SAP role' ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_FOREIGN` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = |*{ c_tech }| ).
+  ENDMETHOD.
+
+  METHOD role_complete.
+    " a second run finds nothing
+    input_catalog( ).
+    given_catalog( ).
+    given_app( ).
+    given_role( ).
+    given_catalog_in_menu( ).
+    given_menu_time( ).
+    given_profile( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_initial( categories( ) ).
+  ENDMETHOD.
+
+  METHOD role_lacks_catalog.
+    input_catalog( ).
+    given_catalog( ).
+    given_role( ).
+    given_profile( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_UPDATE` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = |*lacks catalog(s) { c_tech }*| ).
+  ENDMETHOD.
+
+  METHOD role_lacks_job.
+    input_job( ).
+    given_job( ).
+    given_role( ).
+    given_profile( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_UPDATE` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info
+                                         exp = `*job catalog(s) not in the menu: ZJOB_TEST*` ).
+  ENDMETHOD.
+
+  METHOD role_with_dead_job.
+    " the job catalog of the menu is deleted (no TADIR entry), the input names a catalog only
+    DATA lt_hash TYPE STANDARD TABLE OF usobhash WITH EMPTY KEY.
+    lt_hash = VALUE #( ( name = c_hash type = 'HT' pgmid = 'R3TR' object = 'SAJC' obj_name = c_job ) ).
+    go_sql->insert_test_data( lt_hash ).
+    input_catalog( ).
+    given_catalog( ).
+    given_role( ).
+    given_catalog_in_menu( ).
+    given_job_in_menu( ).
+    given_menu_time( ).
+    given_profile( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_UPDATE` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info
+                                         exp = `*deleted job catalog(s) still in the menu: ZJOB_TEST*` ).
+  ENDMETHOD.
+
+  METHOD role_older_than_app.
+    input_catalog( ).
+    given_catalog( ).
+    given_role( ).
+    given_catalog_in_menu( ).
+    given_menu_time( '20251231' ).
+    given_profile( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_UPDATE` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*calculated again*` ).
+  ENDMETHOD.
+
+  METHOD role_two_catalogs.
+    " a local business catalog and the technical one: every app twice
+    DATA lt_page TYPE STANDARD TABLE OF /ui2/pb_c_pagem WITH EMPTY KEY.
+    p_bcat  = 'ZTEST_BC'.
+    lt_page = VALUE #( ( mandt = sy-mandt id = 'X-SAP-UI2-CATALOGPAGE:ZTEST_BC' ) ).
+    go_sql->insert_test_data( lt_page ).
+    input_catalog( ).
+    given_catalog( ).
+    given_role( ).
+    given_catalog_in_menu( ).
+    given_profile( ).
+    mo_cut->detect_role( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_UPDATE` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*every app shows twice*` ).
+  ENDMETHOD.
+
+  METHOD role_without_profile.
+    input_job( ).
+    given_job( ).
+    given_role( ).
+    given_job_in_menu( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_UPDATE` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*no generated profile*` ).
+  ENDMETHOD.
+
+  METHOD role_lacks_object.
+    input_job( VALUE #( ( `03` ) ) ).
+    given_job( ).
+    given_proposal( '03' ).
+    given_role( ).
+    given_job_in_menu( ).
+    given_profile( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_UPDATE` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*lacks SU24 authorization(s) Z_OBJ *` ).
+  ENDMETHOD.
+
+  METHOD role_lacks_value.
+    input_job( VALUE #( ( `06` ) ) ).
+    given_job( ).
+    given_proposal( '06' ).
+    given_role( ).
+    given_role_value( '03' ).
+    given_job_in_menu( ).
+    given_profile( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_UPDATE` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*Z_OBJ-ACTVT=06*` ).
+    " the merge is announced with what it takes away
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*drops*Z_OBJ-ACTVT=03*` ).
+  ENDMETHOD.
+
+  METHOD role_open_field.
+    " no value in SU24: a hint, no merge in every run
+    input_job( ).
+    given_job( ).
+    given_proposal( '' ).
+    given_role( ).
+    given_role_value( '' ).
+    given_job_in_menu( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_OPEN` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*Z_OBJ-ACTVT*no profile generated yet*` ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mt_rows[ 1 ]-action ).
+  ENDMETHOD.
+
+  METHOD role_open_field_has_value.
+    input_job( VALUE #( ( `03` ) ) ).
+    given_job( ).
+    given_proposal( '' ).
+    given_role( ).
+    given_role_value( '' ).
+    given_job_in_menu( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_UPDATE` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*Z_OBJ-ACTVT*SU24 values now*` ).
+  ENDMETHOD.
+
+  METHOD role_surplus.
+    " 06 is gone from SU24: only a hint, a merge would take it away from the users
+    input_job( VALUE #( ( `03` ) ) ).
+    given_job( ).
+    given_proposal( '03' ).
+    given_role( ).
+    given_role_value( i_low = '03' ).
+    given_role_value( i_low = '06' i_counter = '000002' ).
+    given_job_in_menu( ).
+    given_profile( ).
+    given_active_value( '03' ).
+    given_active_value( '06' ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_SURPLUS` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*Z_OBJ-ACTVT=06*` ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mt_rows[ 1 ]-action ).
+  ENDMETHOD.
+
+  METHOD role_stale.
+    input_job( VALUE #( ( `03` ) ) ).
+    given_job( ).
+    given_proposal( '03' ).
+    given_role( ).
+    given_role_value( '03' ).
+    given_job_in_menu( ).
+    given_profile( ).
+    mo_cut->detect_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `ROLE_STALE` ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mt_rows[ 1 ]-action ).
+  ENDMETHOD.
+
+  METHOD role_test_text.
+    input_catalog( ).
+    given_catalog( ).
+    DATA(lv_text) = test_run_of( 'ROLE_UPDATE' ).
+    cl_abap_unit_assert=>assert_char_cp( act = lv_text exp = |*create if missing*{ c_tech } into the menu*| ).
+    " catalog there: calculated again
+    given_role( ).
+    given_catalog_in_menu( ).
+    cl_abap_unit_assert=>assert_char_cp( act = test_run_of( 'ROLE_UPDATE' )
+                                         exp = |*{ c_tech } in the menu calculated again*| ).
+  ENDMETHOD.
+
+  METHOD role_test_text_jobs.
+    input_job( VALUE #( ( `06` ) ) ).
+    given_job( ).
+    given_proposal( '06' ).
+    given_role( ).
+    given_role_value( '03' ).
+    DATA(lv_text) = test_run_of( 'ROLE_UPDATE' ).
+    cl_abap_unit_assert=>assert_char_cp( act = lv_text exp = `*job catalog(s) ZJOB_TEST into the menu*` ).
+    cl_abap_unit_assert=>assert_char_cp( act = lv_text exp = `*dropped*Z_OBJ-ACTVT=03*` ).
+  ENDMETHOD.
+
+  METHOD job_deletes.
+    " the reader has to know that the job catalog allows delete
+    input_job( VALUE #( ( `06` ) ) ).
+    given_job( ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->delete_jobs( ) exp = `*ZJOB_TEST*Z_OBJ*` ).
+    input_job( VALUE #( ( `03` ) ) ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->delete_jobs( ) ).
+  ENDMETHOD.
+
+  METHOD recording_without_request.
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->role_rec( abap_true ) exp = `, not recorded (no request)` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->role_rec( abap_false ) exp = `, not recorded (no request)` ).
+  ENDMETHOD.
+
+  METHOD recording_not_in_this_client.
+    p_rltrk = 'TSTK900003'.
+    given_client( '2' ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->role_rec( abap_true ) exp = `, not recorded (client*` ).
+  ENDMETHOD.
+
+  METHOD recording_in_request.
+    DATA lt_e070 TYPE STANDARD TABLE OF e070 WITH EMPTY KEY.
+    DATA lt_e071 TYPE STANDARD TABLE OF e071 WITH EMPTY KEY.
+    p_rltrk = 'TSTK900003'.
+    given_client( '1' ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->role_rec( abap_true ) exp = `, record in TSTK900003` ).
+    " the entry stands in the task
+    lt_e070 = VALUE #( ( trkorr = 'TSTK900004' strkorr = 'TSTK900003' ) ).
+    lt_e071 = VALUE #( ( trkorr = 'TSTK900004' as4pos = 1 pgmid = 'R3TR' object = 'ACGR' obj_name = p_role ) ).
+    go_sql->insert_test_data( lt_e070 ).
+    go_sql->insert_test_data( lt_e071 ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->role_rec( abap_false ) exp = `, recorded in TSTK900003` ).
+  ENDMETHOD.
+
+  METHOD recording_missed.
+    " PFCG reports nothing when it records nothing: the request is read
+    p_rltrk = 'TSTK900003'.
+    given_client( '1' ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->role_rec( abap_false )
+                                         exp = `, not recorded: TSTK900003 holds no entry*` ).
+  ENDMETHOD.
+
+  METHOD uninstall_finds_all.
+    input_catalog( ).
+    input_job( VALUE #( ( `03` ) ) ).
+    given_catalog( ).
+    given_app( ).
+    given_job( ).
+    given_proposal( '03' ).
+    mo_cut->detect_uninstall( ).
+    " the catalog last: it holds the app
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `UNINST_APP UNINST_SU24 UNINST_CAT` ).
+  ENDMETHOD.
+
+  METHOD uninstall_nothing_there.
+    input_catalog( ).
+    input_job( ).
+    mo_cut->detect_uninstall( ).
+    mo_cut->detect_uninstall_basis( ).
+    cl_abap_unit_assert=>assert_initial( categories( ) ).
+  ENDMETHOD.
+
+  METHOD uninstall_other_origin.
+    " a role this report did not create stays, only the catalog leaves its menu
+    input_catalog( ).
+    given_role( i_mark = 'Sales clerk' ).
+    given_catalog_in_menu( ).
+    mo_cut->detect_uninstall_basis( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `UNINST_MENU` ).
+    cl_abap_unit_assert=>assert_char_cp( act = test_run_of( 'UNINST_MENU' ) exp = `*1 catalog node(s)*the role stays*` ).
+  ENDMETHOD.
+
+  METHOD test_run_launchpad.
+    input_catalog( ).
+    input_job( VALUE #( ( `03` ) ) ).
+    given_package( 'X' ).
+    cl_abap_unit_assert=>assert_char_cp( act = test_run_of( i_category = 'LP_CATALOG' i_object = 'UIAC' i_name = c_tech )
+                                         exp = |Create UIAC { c_tech }*record in TSTK900001| ).
+    cl_abap_unit_assert=>assert_char_cp( act = test_run_of( i_category = 'LP_APP' i_object = 'UIAD'
+                                                            i_name = 'ZObject-manage' )
+                                         exp = `Create UIAD z.test*ztest_bsp*record in TSTK900001` ).
+    given_job( ).
+    cl_abap_unit_assert=>assert_char_cp( act = test_run_of( i_category = 'SU24_MISSING' i_object = 'SAJC' i_name = c_job )
+                                         exp = `Add Z_OBJ*record in TSTK900001` ).
+    given_catalog( ).
+    given_app( ).
+    given_proposal( '03' ).
+    cl_abap_unit_assert=>assert_char_cp( act = test_run_of( i_category = 'UNINST_APP' i_object = 'UIAD'
+                                                            i_name = 'ZObject-manage' ) exp = `Delete UIAD APP1*` ).
+    cl_abap_unit_assert=>assert_char_cp( act = test_run_of( i_category = 'UNINST_CAT' i_object = 'UIAC' i_name = c_tech )
+                                         exp = |Delete UIAC { c_tech }*| ).
+    cl_abap_unit_assert=>assert_char_cp( act = test_run_of( i_category = 'UNINST_SU24' i_object = 'SAJC' i_name = c_job )
+                                         exp = `Delete SU24 values*` ).
+  ENDMETHOD.
+
+  METHOD test_run_role_and_user.
+    cl_abap_unit_assert=>assert_char_cp( act = test_run_of( 'USER_ASSIGN' ) exp = `Add role ZTEST_ROLE to user ZTEST_USER*` ).
+    cl_abap_unit_assert=>assert_char_cp( act = test_run_of( 'UNINST_USER' )
+                                         exp = `Remove role ZTEST_ROLE from user ZTEST_USER*` ).
+    cl_abap_unit_assert=>assert_char_cp( act = test_run_of( 'UNINST_ROLE' ) exp = `Delete role ZTEST_ROLE*` ).
+  ENDMETHOD.
+
+  METHOD local_package_no_request.
+    " an entry of a local object would block the release of the request
+    given_package( '' ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->request( i_object = 'UIAC' i_name = c_tech i_default = p_facnac ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->rec( i_object = 'UIAC' i_name = c_tech i_default = p_facnac )
+                                         exp = `not recorded (package ZTEST_NAC*` ).
+  ENDMETHOD.
+
+  METHOD recording_package_request.
+    given_package( 'X' ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->request( i_object = 'UIAC' i_name = c_tech i_default = p_facnac )
+                                        exp = p_trkorr ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->rec( i_object = 'UIAC' i_name = c_tech i_default = p_facnac )
+                                        exp = `recorded in TSTK900001` ).
+  ENDMETHOD.
+
+  METHOD cache_only_after_change.
+    mo_cut->mt_rows = VALUE #( ( category = 'SU24_MISSING' result = `Added` ) ( category = 'LP_APP' ) ).
+    mo_cut->clear_lp_cache( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `SU24_MISSING LP_APP` ).
+  ENDMETHOD.
+
+  METHOD cache_preview.
+    mo_cut->mt_rows = VALUE #( ( category = 'LP_APP' result = `Created` ) ).
+    mo_cut->clear_lp_cache( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `LP_APP LP_CACHE` ).
+    cl_abap_unit_assert=>assert_false( mo_cut->mt_rows[ 2 ]-failed ).
+  ENDMETHOD.
+
+  METHOD run_broken_json.
+    " a caller must be able to tell a cut off input from a run with nothing to do
+    p_json = `{"apps":[`.
+    p_sdev = abap_true.
+    p_sbas = abap_true.
+    mo_cut->run( ).
+    DATA(lt_rows) = exported( ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 1 ).
+    cl_abap_unit_assert=>assert_equals( act = lt_rows[ 1 ]-category exp = 'CONTENT_ERROR' ).
+    cl_abap_unit_assert=>assert_equals( act = lt_rows[ 1 ]-object exp = 'PROG' ).
+  ENDMETHOD.
+
+  METHOD run_cache_only.
+    p_cache = abap_true.
+    mo_cut->run( ).
+    DATA(lt_rows) = exported( ).
+    cl_abap_unit_assert=>assert_equals( act = lines( lt_rows ) exp = 1 ).
+    cl_abap_unit_assert=>assert_equals( act = lt_rows[ 1 ]-category exp = 'LP_CACHE' ).
+  ENDMETHOD.
+
+  METHOD step_not_selected.
+    mo_cut->step( i_step = lcl_deployer=>c_usr i_selected = abap_false ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mt_rows ).
+  ENDMETHOD.
+
+  METHOD step_named_in_row.
+    " no role entered, so no authorization of the tester matters
+    CLEAR p_role.
+    mo_cut->step( i_step = lcl_deployer=>c_usr i_selected = abap_true ).
+    mo_cut->step( i_step = lcl_deployer=>c_bas i_selected = abap_true ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `CONTENT_ERROR CONTENT_ERROR` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_rows[ 1 ]-step exp = 'USR' ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_rows[ 2 ]-step exp = 'BAS' ).
+  ENDMETHOD.
+
+  METHOD every_category_explained.
+    LOOP AT VALUE string_table(
+      ( `LP_CATALOG` ) ( `CAT_MISSING` ) ( `LP_APP` ) ( `LP_BROKEN_REF` ) ( `SU24_WAITING` ) ( `SU24_MISSING` )
+      ( `SU24_UPDATE` ) ( `SU24_DIFFERS` ) ( `ROLE_UPDATE` ) ( `ROLE_OPEN` ) ( `ROLE_SURPLUS` ) ( `ROLE_STALE` )
+      ( `ROLE_MISSING` ) ( `ROLE_WAITING` ) ( `ROLE_FOREIGN` ) ( `BCAT_UPDATE` ) ( `BCAT_MISSING` ) ( `BCAT_FOREIGN` )
+      ( `USER_ASSIGN` ) ( `USER_WAITING` ) ( `UNINST_USER` ) ( `UNINST_ROLE` ) ( `UNINST_MENU` ) ( `UNINST_BCAT` )
+      ( `UNINST_APP` ) ( `UNINST_SU24` ) ( `UNINST_CAT` ) ( `NO_AUTH` ) ( `LP_CACHE` ) ( `CONTENT_ERROR` ) )
+      INTO DATA(lv_category).
+      cl_abap_unit_assert=>assert_not_initial( act = lcl_deployer=>explain( lv_category ) msg = lv_category ).
+    ENDLOOP.
+    cl_abap_unit_assert=>assert_initial( lcl_deployer=>explain( `NO_SUCH` ) ).
+  ENDMETHOD.
+
+  METHOD second_run_changes_nothing.
+    " real calls that find the target state and return before SAP's APIs
+    input_catalog( ).
+    given_catalog( ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_catalog( i_name = c_tech i_test = abap_false )
+                                         exp = `Exists*` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->unassign_role( abap_false ) exp = `Not assigned*` ).
+    cl_abap_unit_assert=>assert_false( mo_cut->mv_failed ).
+  ENDMETHOD.
+
+  METHOD exception_text_plain.
+    TRY.
+        RAISE EXCEPTION TYPE cx_sy_zerodivide.
+      CATCH cx_root INTO DATA(lx_error).
+        cl_abap_unit_assert=>assert_equals( act = mo_cut->exception_text( lx_error ) exp = lx_error->get_text( ) ).
+    ENDTRY.
   ENDMETHOD.
 ENDCLASS.
