@@ -1576,7 +1576,11 @@ CLASS lcl_deployer IMPLEMENTATION.
         CHANGING
           ct_ko200          = lt_objects.
       LOOP AT lt_messages INTO DATA(ls_message) WHERE severity CA 'EAX'.
+        " SAP message texts mostly end without a full stop
         lv_messages = |{ lv_messages } { ls_message-text }|.
+        IF lv_messages NP '*.'.
+          lv_messages = |{ lv_messages }.|.
+        ENDIF.
       ENDLOOP.
     ENDIF.
     IF su24_in_request( i_susk ) = abap_true.
