@@ -4699,6 +4699,17 @@ CLASS ltc_launchpad IMPLEMENTATION.
 ENDCLASS.
 
 
+CLASS lcx_with_details DEFINITION INHERITING FROM cx_no_check FOR TESTING.
+  PUBLIC SECTION.
+    TYPES: BEGIN OF ty_message,
+             plaintext TYPE string,
+           END OF ty_message.
+    DATA mt_additional_messages TYPE STANDARD TABLE OF ty_message WITH EMPTY KEY.
+ENDCLASS.
+CLASS lcx_with_details IMPLEMENTATION.
+ENDCLASS.
+
+
 " the steps as a whole in a test run: what they find and say. Nothing here changes a system
 CLASS ltc_steps DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
   PUBLIC SECTION.
@@ -4778,6 +4789,18 @@ CLASS ltc_steps DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
     METHODS every_category_explained FOR TESTING.
     METHODS exception_text_plain FOR TESTING.
     METHODS second_run_changes_nothing FOR TESTING.
+    METHODS exception_text_with_details FOR TESTING.
+    METHODS app_outside_menu_no_finding FOR TESTING.
+    METHODS lost_value_of_sap_proposal FOR TESTING.
+    METHODS lost_value_field_opens FOR TESTING.
+    METHODS lost_interval FOR TESTING.
+    METHODS open_org_level FOR TESTING.
+    METHODS open_fields_keep_old_profile FOR TESTING.
+    METHODS services_without_app_index FOR TESTING.
+    METHODS services_of_empty_menu FOR TESTING.
+    METHODS bcat_new_in_test_run FOR TESTING.
+    METHODS app_index_without_bsp FOR TESTING.
+    METHODS given_chip.
 ENDCLASS.
 
 
@@ -4788,7 +4811,8 @@ CLASS ltc_steps IMPLEMENTATION.
       ( 'AGR_TCODES' ) ( 'AGR_USERS' ) ( 'AGR_TIMEB' ) ( 'USR10' ) ( 'UST04' ) ( 'UST10S' ) ( 'UST12' ) ( 'USOBHASH' )
       ( 'USOBX_C' ) ( 'USOBT_C' ) ( 'USOBX' ) ( 'USOBT' ) ( 'TADIR' ) ( 'TDEVC' ) ( 'E070' ) ( 'E071' ) ( 'T000' )
       ( 'TTZCU' ) ( 'SUI_TM_MM_CAT' ) ( 'SUI_TM_MM_APP' ) ( '/UI2/PB_C_CHIP' ) ( '/UI2/PB_C_CHIPM' )
-      ( '/UI2/PB_C_PAGE' ) ( '/UI2/PB_C_PAGEM' ) ) ).
+      ( '/UI2/PB_C_PAGE' ) ( '/UI2/PB_C_PAGEM' )
+      ( 'O2APPL' ) ( '/UI5/APPIDX' ) ) ).
   ENDMETHOD.
 
   METHOD class_teardown.
@@ -5393,6 +5417,104 @@ CLASS ltc_steps IMPLEMENTATION.
       cl_abap_unit_assert=>assert_not_initial( act = lcl_deployer=>explain( lv_category ) msg = lv_category ).
     ENDLOOP.
     cl_abap_unit_assert=>assert_initial( lcl_deployer=>explain( `NO_SUCH` ) ).
+  ENDMETHOD.
+
+  METHOD given_chip.
+    DATA lt_chip TYPE STANDARD TABLE OF /ui2/pb_c_chip WITH EMPTY KEY.
+    lt_chip = VALUE #( ( id = |X-SAP-UI2-PAGE:X-SAP-UI2-CATALOGPAGE:{ c_tech }:TILE1|
+                         parentid = |X-SAP-UI2-CATALOGPAGE:{ c_tech }| ) ).
+    go_sql->insert_test_data( lt_chip ).
+  ENDMETHOD.
+
+  METHOD exception_text_with_details.
+    " the launchpad API puts the messages of the transport system into this attribute
+    DATA(lx_error) = NEW lcx_with_details( ).
+    lx_error->mt_additional_messages = VALUE #( ( plaintext = `Request locked` ) ( plaintext = `` ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->exception_text( lx_error ) exp = `* / Request locked` ).
+  ENDMETHOD.
+
+  METHOD app_outside_menu_no_finding.
+    " the merge never adds the values of an application that is not in the menu: no endless finding
+    input_job( VALUE #( ( `03` ) ) ).
+    given_job( ).
+    given_proposal( '03' ).
+    given_role( ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->role_lacks( ) ).
+    given_job_in_menu( ).
+    cl_abap_unit_assert=>assert_not_initial( mo_cut->role_lacks( ) ).
+  ENDMETHOD.
+
+  METHOD lost_value_of_sap_proposal.
+    " no SU24 values of the customer: SAP's own (SU22) count
+    DATA lt_x TYPE STANDARD TABLE OF usobx WITH EMPTY KEY.
+    DATA lt_t TYPE STANDARD TABLE OF usobt WITH EMPTY KEY.
+    lt_x = VALUE #( ( name = c_hash type = 'HT' object = 'Z_OBJ' okflag = 'Y' ) ).
+    lt_t = VALUE #( ( name = c_hash type = 'HT' object = 'Z_OBJ' field = 'ACTVT' low = '03' ) ).
+    go_sql->insert_test_data( lt_x ).
+    go_sql->insert_test_data( lt_t ).
+    given_job_in_menu( ).
+    given_role_value( '03' ).
+    given_role_value( i_low = '06' i_counter = '000002' ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->lost_values( ) exp = VALUE string_table( ( `Z_OBJ-ACTVT=06` ) ) ).
+  ENDMETHOD.
+
+  METHOD lost_value_field_opens.
+    given_proposal( '' ).
+    given_job_in_menu( ).
+    given_role_value( '06' ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->lost_values( )
+                                        exp = VALUE string_table( ( `Z_OBJ-ACTVT=06 (the field becomes open)` ) ) ).
+  ENDMETHOD.
+
+  METHOD lost_interval.
+    DATA lt_values TYPE STANDARD TABLE OF agr_1251 WITH EMPTY KEY.
+    lt_values = VALUE #( ( mandt = sy-mandt agr_name = p_role counter = '000001' object = 'Z_OBJ' field = 'ACTVT'
+                           low = '01' high = '03' modified = 'S' ) ).
+    go_sql->insert_test_data( lt_values ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->lost_values( )
+                                        exp = VALUE string_table( ( `Z_OBJ-ACTVT=01..03` ) ) ).
+  ENDMETHOD.
+
+  METHOD open_org_level.
+    DATA lt_org TYPE STANDARD TABLE OF agr_1252 WITH EMPTY KEY.
+    lt_org = VALUE #( ( mandt = sy-mandt agr_name = p_role counter = '000001' varbl = '$BUKRS' ) ).
+    go_sql->insert_test_data( lt_org ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->open_fields( )
+                                        exp = VALUE string_table( ( `org level $BUKRS` ) ) ).
+  ENDMETHOD.
+
+  METHOD open_fields_keep_old_profile.
+    given_profile( ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->profile_state( )
+                                         exp = `profile T-TEST01 of 2026-01-02 stays active unchanged*` ).
+  ENDMETHOD.
+
+  METHOD services_without_app_index.
+    " the BSP application is deployed, its UI5 application index not calculated yet
+    DATA lt_bsp TYPE STANDARD TABLE OF o2appl WITH EMPTY KEY.
+    lt_bsp = VALUE #( ( applname = 'ZTEST_BSP' version = 'A' ) ).
+    go_sql->insert_test_data( lt_bsp ).
+    input_catalog( ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->menu_differs( ) exp = `*index of ZTEST_BSP missing*` ).
+  ENDMETHOD.
+
+  METHOD services_of_empty_menu.
+    input_catalog( ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->menu_differs( ) ).
+  ENDMETHOD.
+
+  METHOD bcat_new_in_test_run.
+    p_bcat   = 'ZTEST_BC'.
+    p_newbct = abap_true.
+    given_chip( ).
+    input_catalog( ).
+    mo_cut->detect_bcat( ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `BCAT_UPDATE` ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mt_rows[ 1 ]-info exp = `*ZTEST_BC (new): 1 reference(s) to add*` ).
+  ENDMETHOD.
+
+  METHOD app_index_without_bsp.
+    cl_abap_unit_assert=>assert_initial( mo_cut->app_index( `ZTEST_BSP` ) ).
   ENDMETHOD.
 
   METHOD second_run_changes_nothing.
