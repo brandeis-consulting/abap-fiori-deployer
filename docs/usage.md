@@ -23,7 +23,7 @@ run step 2 or step 3 for them.
    | 2 Basis | role with the catalog and the authorizations from SU24, profile | Technical catalog, Role, Customizing request |
    | 3 User | assignment of the role to one user | Role, User |
 
-3. Press F8 with **Test run only** (the default) and check the result. Double-click a row to read its full texts:
+3. Press F8 with **Test run only** (the default) and check the result. Click a finding to read the full texts of its row below the list:
    - Row `LP_APP_WAITING`: the BSP application is not in the system, so step 1 would not create the app. Correct **BSP
      application**, or deploy the UI5 application first. Then repeat the test run.
    - No row for the launchpad app: check **Semantic object**. If it is correct, the technical catalog already has an
@@ -57,7 +57,7 @@ For the person responsible for the role. The deployer writes only the start auth
    - The row `ROLE_UPDATE` does not name all lost values: it never shows values of `S_START`, `S_SERVICE`,
      `S_TCODE`, `S_RFC` or of removed apps.
    - If the role is in use, compare it in PFCG before and after the real run.
-3. **Run step 2, then fill the open fields.** The result names them (double-click the row), later the row
+3. **Run step 2, then fill the open fields.** The result names them (click the finding), later the row
    `ROLE_OPEN` of another test run. Until they have values, the deployer generates no profile: maintain them and
    generate it in PFCG.
 4. **Look for delete in PFCG** (field `ACTVT`, value 06, `*` or a range with 06). The deployer does not warn you. Check
