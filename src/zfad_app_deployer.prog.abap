@@ -633,7 +633,8 @@ ENDINTERFACE.
 
 " role (PFCG): the role, its menu, its profile, its users. What changes something ends with a commit
 INTERFACE lif_role.
-  TYPES tt_assignment TYPE STANDARD TABLE OF str_agrs WITH EMPTY KEY.
+  " default key: SAP's function hands these tables on to a method, which takes no other key
+  TYPES tt_assignment TYPE STANDARD TABLE OF str_agrs WITH DEFAULT KEY.
   METHODS create IMPORTING i_role TYPE agr_name i_text TYPE csequence i_mark TYPE csequence i_request TYPE trkorr
                  EXPORTING e_rc TYPE i et_return TYPE bapirettab.
   METHODS delete IMPORTING i_role TYPE agr_name i_request TYPE trkorr EXPORTING e_rc TYPE i e_error TYPE char01.
@@ -7194,6 +7195,7 @@ CLASS ltc_sap DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
     METHODS menu_of_unknown_role FOR TESTING.
     METHODS services_of_unknown_catalog FOR TESTING.
     METHODS unknown_business_catalog FOR TESTING RAISING cx_static_check cx_dynamic_check.
+    METHODS assignment_fits_sap FOR TESTING.
 ENDCLASS.
 
 
@@ -7297,5 +7299,12 @@ CLASS ltc_sap IMPLEMENTATION.
     li_launchpad->open_bcat( `X-SAP-UI2-CATALOGPAGE:ZTEST_NO_SUCH_CATALOG` ).
     SELECT SINGLE @abap_true FROM /ui2/pb_c_pagem WHERE id = 'X-SAP-UI2-CATALOGPAGE:ZTEST_NO_SUCH_CATALOG' INTO @DATA(lv_exists).
     cl_abap_unit_assert=>assert_false( lv_exists ).
+  ENDMETHOD.
+
+  METHOD assignment_fits_sap.
+    " the type of the parameters behind PRGN_USER_ASSIGNMENT_CHANGE: another key ends in a dump there
+    DATA lt_assignment TYPE lif_role=>tt_assignment.
+    cl_abap_unit_assert=>assert_true(
+      CAST cl_abap_datadescr( cl_abap_typedescr=>describe_by_name( 'SUID_TT_STR_AGRS' ) )->applies_to_data( lt_assignment ) ).
   ENDMETHOD.
 ENDCLASS.
