@@ -313,6 +313,11 @@ INTERFACE lif_test.
 ENDINTERFACE.
 
 
+" SAP's own functions behind interfaces: the unit tests put doubles in their place
+INTERFACE lif_auth DEFERRED.
+INTERFACE lif_gui DEFERRED.
+
+
 CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
   PUBLIC SECTION.
     TYPES: BEGIN OF ty_text,
@@ -379,12 +384,22 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
                " comment line 1 of a role this report creates; only such a role is changed or deleted
                c_role_mark TYPE agr_title VALUE 'Created by report ZFAD_APP_DEPLOYER (abap-fiori-deployer, Basis step)'.
 
+    METHODS constructor.
     METHODS run.
     " authorizations a step lacks (empty = all there), from the values on the screen
-    CLASS-METHODS missing_auth IMPORTING i_step TYPE string RETURNING VALUE(r) TYPE string.
+    METHODS missing_auth IMPORTING i_step TYPE string RETURNING VALUE(r) TYPE string.
+    " selection screen: texts, locked steps, first missing input (empty = complete)
+    CLASS-METHODS screen_texts.
+    METHODS lock_steps IMPORTING i_dialog TYPE abap_bool.
+    CLASS-METHODS lock_field CHANGING cs_screen TYPE screen.
+    CLASS-METHODS input_error RETURNING VALUE(r) TYPE string.
+    " double-click on a SU24 finding: the application in transaction SU24
+    METHODS open_su24 FOR EVENT double_click OF cl_salv_events_table IMPORTING row.
     CLASS-METHODS explain IMPORTING i_category TYPE csequence RETURNING VALUE(r) TYPE string.
 
   PRIVATE SECTION.
+    DATA mi_auth      TYPE REF TO lif_auth.
+    DATA mi_gui       TYPE REF TO lif_gui.
     DATA ms_content TYPE ty_content.
     DATA mt_rows    TYPE tt_row.
     DATA mv_error   TYPE string.
@@ -534,18 +549,148 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
     METHODS request IMPORTING i_object TYPE trobjtype i_name TYPE csequence i_default TYPE csequence OPTIONAL
                     RETURNING VALUE(r) TYPE trkorr.
     METHODS tadir_exists IMPORTING i_object TYPE trobjtype i_name TYPE csequence RETURNING VALUE(r) TYPE abap_bool.
-    CLASS-METHODS develop IMPORTING i_type TYPE csequence i_activity TYPE activ_auth i_package TYPE devclass
-                          RETURNING VALUE(r) TYPE abap_bool.
-    CLASS-METHODS role_auth IMPORTING i_activity TYPE activ_auth RETURNING VALUE(r) TYPE abap_bool.
-    " client-specific launchpad configuration (apps, business catalogs): SAP's /UI2 check
-    CLASS-METHODS cfg_auth IMPORTING i_activity TYPE activ_auth RETURNING VALUE(r) TYPE abap_bool.
     METHODS display.
-    " double-click on a SU24 finding: the application in transaction SU24
-    METHODS open_su24 FOR EVENT double_click OF cl_salv_events_table IMPORTING row.
+ENDCLASS.
+
+
+" authorizations, as SAP's APIs check them
+INTERFACE lif_auth.
+  " empty package: any package
+  METHODS develop IMPORTING i_type TYPE csequence i_activity TYPE activ_auth i_package TYPE devclass
+                  RETURNING VALUE(r) TYPE abap_bool.
+  METHODS role IMPORTING i_role TYPE agr_name i_activity TYPE activ_auth RETURNING VALUE(r) TYPE abap_bool.
+  METHODS assign_role IMPORTING i_role TYPE agr_name RETURNING VALUE(r) TYPE abap_bool.
+  METHODS user_comparison RETURNING VALUE(r) TYPE abap_bool.
+  METHODS user_group IMPORTING i_class TYPE xuclass i_activity TYPE activ_auth RETURNING VALUE(r) TYPE abap_bool.
+  " client-specific launchpad configuration (apps, business catalogs): SAP's /UI2 check
+  METHODS launchpad_config IMPORTING i_activity TYPE activ_auth RETURNING VALUE(r) TYPE abap_bool.
+  " launchpad caches of all users
+  METHODS global_caches RETURNING VALUE(r) TYPE abap_bool.
+  METHODS su24 RETURNING VALUE(r) TYPE abap_bool.
+ENDINTERFACE.
+
+
+" SAP GUI
+INTERFACE lif_gui.
+  METHODS show_list IMPORTING io_deployer TYPE REF TO lcl_deployer CHANGING ct_list TYPE STANDARD TABLE.
+  " the editor of SU24 (table set C) for one application; it takes no proposed values
+  METHODS open_su24 IMPORTING i_name TYPE usobhash-name i_type TYPE usobhash-type RETURNING VALUE(r) TYPE abap_bool.
+  METHODS message IMPORTING i_text TYPE string.
+ENDINTERFACE.
+
+
+CLASS lcl_auth DEFINITION FINAL.
+  PUBLIC SECTION.
+    INTERFACES lif_auth.
+ENDCLASS.
+CLASS lcl_auth IMPLEMENTATION.
+  METHOD lif_auth~develop.
+    IF i_package IS INITIAL.
+      AUTHORITY-CHECK OBJECT 'S_DEVELOP'
+        ID 'DEVCLASS' DUMMY
+        ID 'OBJTYPE'  FIELD i_type
+        ID 'OBJNAME'  DUMMY
+        ID 'P_GROUP'  DUMMY
+        ID 'ACTVT'    FIELD i_activity.
+    ELSE.
+      AUTHORITY-CHECK OBJECT 'S_DEVELOP'
+        ID 'DEVCLASS' FIELD i_package
+        ID 'OBJTYPE'  FIELD i_type
+        ID 'OBJNAME'  DUMMY
+        ID 'P_GROUP'  DUMMY
+        ID 'ACTVT'    FIELD i_activity.
+    ENDIF.
+    r = xsdbool( sy-subrc = 0 ).
+  ENDMETHOD.
+
+  METHOD lif_auth~role.
+    AUTHORITY-CHECK OBJECT 'S_USER_AGR' ID 'ACT_GROUP' FIELD i_role ID 'ACTVT' FIELD i_activity.
+    r = xsdbool( sy-subrc = 0 ).
+  ENDMETHOD.
+
+  METHOD lif_auth~assign_role.
+    AUTHORITY-CHECK OBJECT 'S_USER_SAS' ID 'ACTVT' FIELD '22' ID 'ACT_GROUP' FIELD i_role
+                                        ID 'CLASS' DUMMY ID 'PROFILE' DUMMY ID 'SUBSYSTEM' DUMMY.
+    r = xsdbool( sy-subrc = 0 ).
+  ENDMETHOD.
+
+  METHOD lif_auth~user_comparison.
+    AUTHORITY-CHECK OBJECT 'S_TCODE' ID 'TCD' FIELD 'PFUD'.
+    r = xsdbool( sy-subrc = 0 ).
+  ENDMETHOD.
+
+  METHOD lif_auth~user_group.
+    AUTHORITY-CHECK OBJECT 'S_USER_GRP' ID 'CLASS' FIELD i_class ID 'ACTVT' FIELD i_activity.
+    r = xsdbool( sy-subrc = 0 ).
+  ENDMETHOD.
+
+  METHOD lif_auth~launchpad_config.
+    " what /UI2/CL_WD_CFG_UTILS accepts for client-specific changes: S_WDR_ADM, or S_DEVELOP WDCC
+    TRY.
+        DATA(li_auth) = /ui2/cl_utils_factory=>get_auth_utils( ).
+        r = xsdbool( li_auth->has_auth_wdr_adm( iv_activity = i_activity ) = abap_true
+                  OR li_auth->has_auth_develop_wdcc( iv_activity = i_activity ) = abap_true ).
+      CATCH cx_root.
+        r = abap_false.
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD lif_auth~global_caches.
+    TRY.
+        r = /ui2/cl_utils_factory=>get_auth_utils( )->has_auth_pb_chip( iv_chip_name = 'X-SAP-UI2*'
+                                                                        iv_actvt     = '06' ).
+      CATCH cx_root.
+        r = abap_false.
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD lif_auth~su24.
+    CALL FUNCTION 'AUTHORITY_CHECK_TCODE' EXPORTING tcode = 'SU24' EXCEPTIONS OTHERS = 1.
+    r = xsdbool( sy-subrc = 0 ).
+  ENDMETHOD.
+ENDCLASS.
+
+
+CLASS lcl_gui DEFINITION FINAL.
+  PUBLIC SECTION.
+    INTERFACES lif_gui.
+ENDCLASS.
+CLASS lcl_gui IMPLEMENTATION.
+  METHOD lif_gui~show_list.
+    TRY.
+        cl_salv_table=>factory( IMPORTING r_salv_table = DATA(lo_salv) CHANGING t_table = ct_list ).
+        lo_salv->get_columns( )->set_optimize( abap_true ).
+        lo_salv->get_functions( )->set_all( abap_true ).
+        SET HANDLER io_deployer->open_su24 FOR lo_salv->get_event( ).
+        lo_salv->display( ).
+      CATCH cx_salv_msg INTO DATA(lx_salv).
+        MESSAGE lx_salv TYPE 'I'.
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD lif_gui~open_su24.
+    CALL FUNCTION 'SU2X_MAINTAIN_SINGLE'
+      EXPORTING
+        i_name      = i_name
+        i_type      = i_type
+        i_table_set = 'C'
+      EXCEPTIONS
+        OTHERS      = 1.
+    r = xsdbool( sy-subrc = 0 ).
+  ENDMETHOD.
+
+  METHOD lif_gui~message.
+    MESSAGE i_text TYPE 'S' DISPLAY LIKE 'E'.
+  ENDMETHOD.
 ENDCLASS.
 
 
 CLASS lcl_deployer IMPLEMENTATION.
+  METHOD constructor.
+    mi_auth      = NEW lcl_auth( ).
+    mi_gui       = NEW lcl_gui( ).
+  ENDMETHOD.
+
 
   METHOD run.
     IF p_cache = abap_true.
@@ -625,21 +770,21 @@ CLASS lcl_deployer IMPLEMENTATION.
         " uninstall: the objects keep their package - checked for any package
         DATA(lv_package) = COND devclass( WHEN p_uninst = abap_false THEN p_facnac ).
         DATA(lv_in) = COND string( WHEN lv_package IS NOT INITIAL THEN | in { lv_package }| ).
-        IF develop( i_type = 'UIAC' i_activity = lv_act i_package = lv_package ) = abap_false.
+        IF mi_auth->develop( i_type = 'UIAC' i_activity = lv_act i_package = lv_package ) = abap_false.
           APPEND |S_DEVELOP UIAC{ lv_in } activity { lv_act }| TO lt_missing.
         ENDIF.
-        IF develop( i_type = 'UIAD' i_activity = lv_act i_package = lv_package ) = abap_false.
+        IF mi_auth->develop( i_type = 'UIAD' i_activity = lv_act i_package = lv_package ) = abap_false.
           APPEND |S_DEVELOP UIAD{ lv_in } activity { lv_act }| TO lt_missing.
         ENDIF.
         " apps (target mappings and tiles) are launchpad configuration: SAP's API checks S_WDR_ADM 02 when it
         " deletes one - uninstall deletes the catalog with its apps, so check before anything is deleted
         IF ( p_uninst = abap_true OR p_semobj IS NOT INITIAL OR p_json IS NOT INITIAL )
-           AND cfg_auth( '02' ) = abap_false.
+           AND mi_auth->launchpad_config( '02' ) = abap_false.
           APPEND `S_WDR_ADM activity 02 (or S_DEVELOP WDCC activity 02) for the launchpad apps` TO lt_missing.
         ENDIF.
         IF p_start = abap_true OR p_json IS NOT INITIAL.
           lv_act = COND #( WHEN p_uninst = abap_true THEN '06' ELSE '02' ).
-          IF develop( i_type = 'SUSK' i_activity = lv_act i_package = '' ) = abap_false.
+          IF mi_auth->develop( i_type = 'SUSK' i_activity = lv_act i_package = '' ) = abap_false.
             APPEND |S_DEVELOP SUSK activity { lv_act }| TO lt_missing.
           ENDIF.
         ENDIF.
@@ -649,7 +794,7 @@ CLASS lcl_deployer IMPLEMENTATION.
         " for client-specific changes: S_WDR_ADM change, or S_DEVELOP WDCC change (/UI2/CL_WD_CFG_UTILS)
         IF p_bcat IS NOT INITIAL.
           " change (02) and display (03): the page builder reads the catalog before it changes it
-          IF cfg_auth( '02' ) = abap_false OR cfg_auth( '03' ) = abap_false.
+          IF mi_auth->launchpad_config( '02' ) = abap_false OR mi_auth->launchpad_config( '03' ) = abap_false.
             APPEND |S_WDR_ADM activity 02 and 03 (or S_DEVELOP WDCC activity 02 and 03) for business catalog { p_bcat }|
                    TO lt_missing.
           ENDIF.
@@ -669,7 +814,7 @@ CLASS lcl_deployer IMPLEMENTATION.
           ENDIF.
         ENDIF.
         LOOP AT lt_acts INTO DATA(lv_role_act).
-          IF role_auth( lv_role_act ) = abap_false.
+          IF mi_auth->role( i_role = p_role i_activity = lv_role_act ) = abap_false.
             APPEND |S_USER_AGR { p_role } activity { lv_role_act }| TO lt_missing.
           ENDIF.
         ENDLOOP.
@@ -677,67 +822,23 @@ CLASS lcl_deployer IMPLEMENTATION.
         CHECK p_role IS NOT INITIAL.
         " PRGN_RFC_ADD_USERS checks S_USER_SAS without reporting it; the user comparison (RHAUTUPD_NEW)
         " checks the transaction PFUD
-        AUTHORITY-CHECK OBJECT 'S_USER_SAS' ID 'ACTVT' FIELD '22' ID 'ACT_GROUP' FIELD p_role
-                                           ID 'CLASS' DUMMY ID 'PROFILE' DUMMY ID 'SUBSYSTEM' DUMMY.
-        IF sy-subrc <> 0.
+        IF mi_auth->assign_role( p_role ) = abap_false.
           APPEND |S_USER_SAS { p_role } activity 22| TO lt_missing.
         ENDIF.
-        AUTHORITY-CHECK OBJECT 'S_TCODE' ID 'TCD' FIELD 'PFUD'.
-        IF sy-subrc <> 0.
+        IF mi_auth->user_comparison( ) = abap_false.
           APPEND `S_TCODE PFUD (user comparison)` TO lt_missing.
         ENDIF.
-        IF role_auth( '22' ) = abap_false.
+        IF mi_auth->role( i_role = p_role i_activity = '22' ) = abap_false.
           APPEND |S_USER_AGR { p_role } activity 22| TO lt_missing.
         ENDIF.
         DATA(lv_user) = COND xubname( WHEN p_user IS INITIAL THEN sy-uname ELSE p_user ).
         SELECT SINGLE class FROM usr02 WHERE bname = @lv_user INTO @DATA(lv_class).
-        AUTHORITY-CHECK OBJECT 'S_USER_GRP' ID 'CLASS' FIELD lv_class ID 'ACTVT' FIELD '22'.
-        IF sy-subrc <> 0.
-          AUTHORITY-CHECK OBJECT 'S_USER_GRP' ID 'CLASS' FIELD lv_class ID 'ACTVT' FIELD '02'.
-          IF sy-subrc <> 0.
-            APPEND |S_USER_GRP user group '{ lv_class }' activity 22| TO lt_missing.
-          ENDIF.
+        IF mi_auth->user_group( i_class = lv_class i_activity = '22' ) = abap_false
+        AND mi_auth->user_group( i_class = lv_class i_activity = '02' ) = abap_false.
+          APPEND |S_USER_GRP user group '{ lv_class }' activity 22| TO lt_missing.
         ENDIF.
     ENDCASE.
     r = concat_lines_of( table = lt_missing sep = `, ` ).
-  ENDMETHOD.
-
-
-  METHOD cfg_auth.
-    " what /UI2/CL_WD_CFG_UTILS accepts for client-specific changes: S_WDR_ADM, or S_DEVELOP WDCC
-    TRY.
-        DATA(li_auth) = /ui2/cl_utils_factory=>get_auth_utils( ).
-        r = xsdbool( li_auth->has_auth_wdr_adm( iv_activity = i_activity ) = abap_true
-                  OR li_auth->has_auth_develop_wdcc( iv_activity = i_activity ) = abap_true ).
-      CATCH cx_root.
-        r = abap_false.
-    ENDTRY.
-  ENDMETHOD.
-
-
-  METHOD develop.
-    IF i_package IS INITIAL.
-      AUTHORITY-CHECK OBJECT 'S_DEVELOP'
-        ID 'DEVCLASS' DUMMY
-        ID 'OBJTYPE'  FIELD i_type
-        ID 'OBJNAME'  DUMMY
-        ID 'P_GROUP'  DUMMY
-        ID 'ACTVT'    FIELD i_activity.
-    ELSE.
-      AUTHORITY-CHECK OBJECT 'S_DEVELOP'
-        ID 'DEVCLASS' FIELD i_package
-        ID 'OBJTYPE'  FIELD i_type
-        ID 'OBJNAME'  DUMMY
-        ID 'P_GROUP'  DUMMY
-        ID 'ACTVT'    FIELD i_activity.
-    ENDIF.
-    r = xsdbool( sy-subrc = 0 ).
-  ENDMETHOD.
-
-
-  METHOD role_auth.
-    AUTHORITY-CHECK OBJECT 'S_USER_AGR' ID 'ACT_GROUP' FIELD p_role ID 'ACTVT' FIELD i_activity.
-    r = xsdbool( sy-subrc = 0 ).
   ENDMETHOD.
 
 
@@ -2392,13 +2493,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA(lv_users) = concat_lines_of( table = lt_user sep = `, ` ).
     " global: SAP's report /UI2/INVALIDATE_GLOBAL_CACHES (launchpad, navigation tree and chip caches
     " of all users and clients) - needs S_PB_CHIP X-SAP-UI2* activity 06, as the report checks
-    DATA(lv_global) = abap_false.
-    TRY.
-        lv_global = /ui2/cl_utils_factory=>get_auth_utils( )->has_auth_pb_chip( iv_chip_name = 'X-SAP-UI2*'
-                                                                                iv_actvt     = '06' ).
-      CATCH cx_root.
-        lv_global = abap_false.
-    ENDTRY.
+    DATA(lv_global) = mi_auth->global_caches( ).
     DATA(lv_reload) = `Then reload the launchpad in the browser (F5) or log on again.`.
     DATA(lv_no_auth) = |No authorization for the global invalidation (S_PB_CHIP X-SAP-UI2*, activity 06): | &&
                        |only the launchpad cache of { lv_users } is cleared (UI5 resources: for all users); | &&
@@ -3348,6 +3443,118 @@ CLASS lcl_deployer IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD screen_texts.
+    t_stp    = `Steps`.
+    c_sdev   = `1 Developer: technical catalog, launchpad app, start authorization`.
+    c_sbas   = `2 Basis: catalog and jobs into a role, business catalog`.
+    c_susr   = `3 User: assign the role to a user`.
+    t_obj    = `Object (all steps)`.
+    c_srvb   = `Service binding (OData V4)`.
+    c_jobc   = `Application job catalog`.
+    c_cat    = `Technical catalog (also Basis)`.
+    t_dev    = `Step 1 - Developer`.
+    c_hdev   = `Launchpad content is Standard ABAP: package without ABAP Cloud (e.g. ..._NAC)`.
+    c_newcat = `Create technical catalog if missing`.
+    c_cattl  = `Catalog title (if new)`.
+    c_semobj = `Semantic object`.
+    c_action = `Action`.
+    c_ui5id  = `UI5 app ID`.
+    c_bsp    = `BSP application`.
+    c_title  = `Tile: title`.
+    c_subtl  = `Tile: subtitle`.
+    c_facnac = `Package of launchpad content`.
+    c_trkorr = `Workbench request`.
+    t_bas    = `Step 2 - Basis (role administration)`.
+    c_hbas   = `Role: customizing request. Business catalog: client customizing, no request`.
+    c_role   = `Role (PFCG)`.
+    c_newrol = `Create role if missing`.
+    c_rolds  = `Role description (if new)`.
+    c_rltrk  = `Customizing request (role)`.
+    c_bcat   = `Business catalog`.
+    c_newbct = `Create business catalog if missing`.
+    t_usr    = `Step 3 - User (user administration)`.
+    c_user   = `User (default: you)`.
+    t_run    = `Execution`.
+    c_uninst = `Uninstall the chosen steps instead`.
+    c_test   = `Test run only`.
+  ENDMETHOD.
+
+
+  METHOD lock_steps.
+    " a step without the authorizations of SAP's APIs: visible, but locked, with what is missing
+    DATA(lv_dev) = missing_auth( c_dev ).
+    DATA(lv_bas) = missing_auth( c_bas ).
+    DATA(lv_usr) = missing_auth( c_usr ).
+    c_ndev = COND #( WHEN lv_dev IS NOT INITIAL THEN |No authorization: { lv_dev }| ).
+    c_nbas = COND #( WHEN lv_bas IS NOT INITIAL THEN |No authorization: { lv_bas }| ).
+    c_nusr = COND #( WHEN lv_usr IS NOT INITIAL THEN |No authorization: { lv_usr }| ).
+    " untick a locked step only on a screen a person sees: this event also runs for SUBMIT and in a
+    " job, where the step must stay chosen so the run reports it as NO_AUTH instead of skipping it silently
+    CHECK i_dialog = abap_true.
+    IF lv_dev IS NOT INITIAL. CLEAR p_sdev. ENDIF.
+    IF lv_bas IS NOT INITIAL. CLEAR p_sbas. ENDIF.
+    IF lv_usr IS NOT INITIAL. CLEAR p_susr. ENDIF.
+  ENDMETHOD.
+
+
+  METHOD lock_field.
+    CASE cs_screen-group1.
+      WHEN 'DEV'. cs_screen-input  = COND #( WHEN c_ndev IS INITIAL THEN 1 ELSE 0 ).
+      WHEN 'BAS'. cs_screen-input  = COND #( WHEN c_nbas IS INITIAL THEN 1 ELSE 0 ).
+      WHEN 'USR'. cs_screen-input  = COND #( WHEN c_nusr IS INITIAL THEN 1 ELSE 0 ).
+      WHEN 'ND1'. cs_screen-active = COND #( WHEN c_ndev IS INITIAL THEN 0 ELSE 1 ).
+      WHEN 'ND2'. cs_screen-active = COND #( WHEN c_nbas IS INITIAL THEN 0 ELSE 1 ).
+      WHEN 'ND3'. cs_screen-active = COND #( WHEN c_nusr IS INITIAL THEN 0 ELSE 1 ).
+    ENDCASE.
+  ENDMETHOD.
+
+
+  METHOD input_error.
+    " required fields of the chosen steps
+    IF p_sdev = abap_false AND p_sbas = abap_false AND p_susr = abap_false.
+      r = `Choose at least one step`.
+      RETURN.
+    ENDIF.
+    IF p_sdev = abap_true.
+      IF p_srvb IS INITIAL AND p_jobc IS INITIAL AND p_cat IS INITIAL.
+        r = `Developer: enter a service binding, an application job catalog or a technical catalog`.
+        RETURN.
+      ENDIF.
+      IF p_semobj IS NOT INITIAL AND ( p_srvb IS INITIAL OR p_cat IS INITIAL OR p_action IS INITIAL
+                                       OR p_ui5id IS INITIAL OR p_bsp IS INITIAL OR p_title IS INITIAL ).
+        r = `Developer: a launchpad app needs service binding, technical catalog, semantic object, action, ` &&
+                `UI5 app ID, BSP application and tile title`.
+        RETURN.
+      ENDIF.
+      IF ( p_cat IS NOT INITIAL OR p_semobj IS NOT INITIAL ) AND p_facnac IS INITIAL AND p_uninst = abap_false.
+        r = `Developer: enter the package for the launchpad content (Standard ABAP)`.
+        RETURN.
+      ENDIF.
+      IF p_facnac IS NOT INITIAL AND p_trkorr IS INITIAL.
+        SELECT SINGLE korrflag FROM tdevc WHERE devclass = @p_facnac INTO @DATA(lv_korrflag).
+        IF lv_korrflag IS NOT INITIAL.
+          r = |Developer: package { p_facnac } records changes - enter a workbench request|.
+          RETURN.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+    IF p_sbas = abap_true.
+      IF p_cat IS INITIAL AND p_jobc IS INITIAL.
+        r = `Basis: enter the technical catalog or an application job catalog`.
+        RETURN.
+      ENDIF.
+      IF p_role IS INITIAL AND ( p_bcat IS INITIAL OR p_cat IS INITIAL ).
+        r = `Basis: enter a role or a business catalog`.
+        RETURN.
+      ENDIF.
+    ENDIF.
+    IF p_susr = abap_true AND ( p_role IS INITIAL OR p_user IS INITIAL ).
+      r = `User: enter role and user`.
+      RETURN.
+    ENDIF.
+  ENDMETHOD.
+
+
   METHOD display.
     mt_out = VALUE #( FOR ls_row IN mt_rows ( category = ls_row-category object = ls_row-object
                                               obj_name = ls_row-obj_name info = ls_row-info
@@ -3356,15 +3563,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     IF mt_out IS INITIAL.
       APPEND VALUE #( category = 'OK' info = `Nothing to do: the content exists` ) TO mt_out.
     ENDIF.
-    TRY.
-        cl_salv_table=>factory( IMPORTING r_salv_table = DATA(lo_salv) CHANGING t_table = mt_out ).
-        lo_salv->get_columns( )->set_optimize( abap_true ).
-        lo_salv->get_functions( )->set_all( abap_true ).
-        SET HANDLER open_su24 FOR lo_salv->get_event( ).
-        lo_salv->display( ).
-      CATCH cx_salv_msg INTO DATA(lx_salv).
-        MESSAGE lx_salv TYPE 'I'.
-    ENDTRY.
+    mi_gui->show_list( EXPORTING io_deployer = me CHANGING ct_list = mt_out ).
   ENDMETHOD.
 
 
@@ -3375,21 +3574,12 @@ CLASS lcl_deployer IMPLEMENTATION.
       WHERE pgmid = 'R3TR' AND object = @ls_out-object AND obj_name = @ls_out-obj_name
       INTO @DATA(ls_hash).
     CHECK sy-subrc = 0.
-    CALL FUNCTION 'AUTHORITY_CHECK_TCODE' EXPORTING tcode = 'SU24' EXCEPTIONS OTHERS = 1.
-    IF sy-subrc <> 0.
-      MESSAGE `No authorization for transaction SU24` TYPE 'S' DISPLAY LIKE 'E'.
+    IF mi_auth->su24( ) = abap_false.
+      mi_gui->message( `No authorization for transaction SU24` ).
       RETURN.
     ENDIF.
-    " the editor of SU24 (table set C) for this application; it takes no proposed values
-    CALL FUNCTION 'SU2X_MAINTAIN_SINGLE'
-      EXPORTING
-        i_name      = ls_hash-name
-        i_type      = ls_hash-type
-        i_table_set = 'C'
-      EXCEPTIONS
-        OTHERS      = 1.
-    IF sy-subrc <> 0.
-      MESSAGE `SU24 does not open this application - start transaction SU24` TYPE 'S' DISPLAY LIKE 'E'.
+    IF mi_gui->open_su24( i_name = ls_hash-name i_type = ls_hash-type ) = abap_false.
+      mi_gui->message( `SU24 does not open this application - start transaction SU24` ).
     ENDIF.
   ENDMETHOD.
 
@@ -3397,64 +3587,12 @@ ENDCLASS.
 
 
 INITIALIZATION.
-  t_stp    = `Steps`.
-  c_sdev   = `1 Developer: technical catalog, launchpad app, start authorization`.
-  c_sbas   = `2 Basis: catalog and jobs into a role, business catalog`.
-  c_susr   = `3 User: assign the role to a user`.
-  t_obj    = `Object (all steps)`.
-  c_srvb   = `Service binding (OData V4)`.
-  c_jobc   = `Application job catalog`.
-  c_cat    = `Technical catalog (also Basis)`.
-  t_dev    = `Step 1 - Developer`.
-  c_hdev   = `Launchpad content is Standard ABAP: package without ABAP Cloud (e.g. ..._NAC)`.
-  c_newcat = `Create technical catalog if missing`.
-  c_cattl  = `Catalog title (if new)`.
-  c_semobj = `Semantic object`.
-  c_action = `Action`.
-  c_ui5id  = `UI5 app ID`.
-  c_bsp    = `BSP application`.
-  c_title  = `Tile: title`.
-  c_subtl  = `Tile: subtitle`.
-  c_facnac = `Package of launchpad content`.
-  c_trkorr = `Workbench request`.
-  t_bas    = `Step 2 - Basis (role administration)`.
-  c_hbas   = `Role: customizing request. Business catalog: client customizing, no request`.
-  c_role   = `Role (PFCG)`.
-  c_newrol = `Create role if missing`.
-  c_rolds  = `Role description (if new)`.
-  c_rltrk  = `Customizing request (role)`.
-  c_bcat   = `Business catalog`.
-  c_newbct = `Create business catalog if missing`.
-  t_usr    = `Step 3 - User (user administration)`.
-  c_user   = `User (default: you)`.
-  t_run    = `Execution`.
-  c_uninst = `Uninstall the chosen steps instead`.
-  c_test   = `Test run only`.
+  lcl_deployer=>screen_texts( ).
 
 AT SELECTION-SCREEN OUTPUT.
-  " a step without the authorizations of SAP's APIs: visible, but locked, with what is missing
-  DATA(gv_ndev) = lcl_deployer=>missing_auth( lcl_deployer=>c_dev ).
-  DATA(gv_nbas) = lcl_deployer=>missing_auth( lcl_deployer=>c_bas ).
-  DATA(gv_nusr) = lcl_deployer=>missing_auth( lcl_deployer=>c_usr ).
-  c_ndev = COND #( WHEN gv_ndev IS NOT INITIAL THEN |No authorization: { gv_ndev }| ).
-  c_nbas = COND #( WHEN gv_nbas IS NOT INITIAL THEN |No authorization: { gv_nbas }| ).
-  c_nusr = COND #( WHEN gv_nusr IS NOT INITIAL THEN |No authorization: { gv_nusr }| ).
-  " untick a locked step only on a screen a person sees: this event also runs for SUBMIT and in a
-  " job, where the step must stay chosen so the run reports it as NO_AUTH instead of skipping it silently
-  IF sy-batch = abap_false AND p_nodisp = abap_false.
-    IF gv_ndev IS NOT INITIAL. CLEAR p_sdev. ENDIF.
-    IF gv_nbas IS NOT INITIAL. CLEAR p_sbas. ENDIF.
-    IF gv_nusr IS NOT INITIAL. CLEAR p_susr. ENDIF.
-  ENDIF.
+  NEW lcl_deployer( )->lock_steps( xsdbool( sy-batch = abap_false AND p_nodisp = abap_false ) ).
   LOOP AT SCREEN.
-    CASE screen-group1.
-      WHEN 'DEV'. screen-input  = COND #( WHEN gv_ndev IS INITIAL THEN 1 ELSE 0 ).
-      WHEN 'BAS'. screen-input  = COND #( WHEN gv_nbas IS INITIAL THEN 1 ELSE 0 ).
-      WHEN 'USR'. screen-input  = COND #( WHEN gv_nusr IS INITIAL THEN 1 ELSE 0 ).
-      WHEN 'ND1'. screen-active = COND #( WHEN gv_ndev IS INITIAL THEN 0 ELSE 1 ).
-      WHEN 'ND2'. screen-active = COND #( WHEN gv_nbas IS INITIAL THEN 0 ELSE 1 ).
-      WHEN 'ND3'. screen-active = COND #( WHEN gv_nusr IS INITIAL THEN 0 ELSE 1 ).
-    ENDCASE.
+    lcl_deployer=>lock_field( CHANGING cs_screen = screen ).
     MODIFY SCREEN.
   ENDLOOP.
 
@@ -3462,38 +3600,9 @@ AT SELECTION-SCREEN.
   " required fields of the chosen steps - only when the report is executed from its screen;
   " a cache-only run (P_CACHE) needs none of them
   CHECK p_json IS INITIAL AND p_cache = abap_false AND ( sscrfields-ucomm = 'ONLI' OR sscrfields-ucomm = 'SJOB' OR sscrfields-ucomm = 'PRIN' ).
-  IF p_sdev = abap_false AND p_sbas = abap_false AND p_susr = abap_false.
-    MESSAGE `Choose at least one step` TYPE 'E'.
-  ENDIF.
-  IF p_sdev = abap_true.
-    IF p_srvb IS INITIAL AND p_jobc IS INITIAL AND p_cat IS INITIAL.
-      MESSAGE `Developer: enter a service binding, an application job catalog or a technical catalog` TYPE 'E'.
-    ENDIF.
-    IF p_semobj IS NOT INITIAL AND ( p_srvb IS INITIAL OR p_cat IS INITIAL OR p_action IS INITIAL
-                                     OR p_ui5id IS INITIAL OR p_bsp IS INITIAL OR p_title IS INITIAL ).
-      MESSAGE `Developer: a launchpad app needs service binding, technical catalog, semantic object, action, ` &&
-              `UI5 app ID, BSP application and tile title` TYPE 'E'.
-    ENDIF.
-    IF ( p_cat IS NOT INITIAL OR p_semobj IS NOT INITIAL ) AND p_facnac IS INITIAL AND p_uninst = abap_false.
-      MESSAGE `Developer: enter the package for the launchpad content (Standard ABAP)` TYPE 'E'.
-    ENDIF.
-    IF p_facnac IS NOT INITIAL AND p_trkorr IS INITIAL.
-      SELECT SINGLE korrflag FROM tdevc WHERE devclass = @p_facnac INTO @DATA(gv_korrflag).
-      IF gv_korrflag IS NOT INITIAL.
-        MESSAGE |Developer: package { p_facnac } records changes - enter a workbench request| TYPE 'E'.
-      ENDIF.
-    ENDIF.
-  ENDIF.
-  IF p_sbas = abap_true.
-    IF p_cat IS INITIAL AND p_jobc IS INITIAL.
-      MESSAGE `Basis: enter the technical catalog or an application job catalog` TYPE 'E'.
-    ENDIF.
-    IF p_role IS INITIAL AND ( p_bcat IS INITIAL OR p_cat IS INITIAL ).
-      MESSAGE `Basis: enter a role or a business catalog` TYPE 'E'.
-    ENDIF.
-  ENDIF.
-  IF p_susr = abap_true AND ( p_role IS INITIAL OR p_user IS INITIAL ).
-    MESSAGE `User: enter role and user` TYPE 'E'.
+  DATA(gv_error) = lcl_deployer=>input_error( ).
+  IF gv_error IS NOT INITIAL.
+    MESSAGE gv_error TYPE 'E'.
   ENDIF.
 
 START-OF-SELECTION.
