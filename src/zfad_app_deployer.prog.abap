@@ -3824,6 +3824,40 @@ START-OF-SELECTION.
 *&---------------------------------------------------------------------*
 *& Unit tests (no change in the system: SQL doubles, no SAP API is called)
 *&---------------------------------------------------------------------*
+" SAP in the real runs of the tests: notes every call and leaves in the test tables what SAP leaves.
+" A call named in MT_IDLE changes nothing, the one in MV_RAISES raises an exception
+CLASS ltd_sap DEFINITION FINAL FOR TESTING.
+  PUBLIC SECTION.
+    INTERFACES lif_test.
+    INTERFACES: lif_auth, lif_gui, lif_su24, lif_launchpad, lif_role.
+    DATA mt_calls    TYPE string_table.
+    DATA mt_denied   TYPE string_table.
+    DATA mt_idle     TYPE string_table.
+    DATA mv_raises   TYPE string.
+    DATA mv_rc       TYPE i.
+    DATA mt_return   TYPE bapirettab.
+    DATA mt_messages TYPE cts_messages.
+    DATA mt_service  TYPE usobhash_t.
+    DATA mt_chip     TYPE lif_launchpad=>tt_chip.
+    DATA mt_title    TYPE lif_launchpad=>tt_title.
+    DATA mv_reason   TYPE string.
+    DATA mv_shown    TYPE i.
+    DATA mt_text     TYPE string_table.
+    " a deployer that calls this double instead of SAP
+    CLASS-METHODS deployer RETURNING VALUE(r) TYPE REF TO lcl_deployer.
+    " after the test tables are created: is every table this double writes to replaced by one?
+    CLASS-METHODS check_doubles.
+    CLASS-METHODS doubles_gone.
+    METHODS called IMPORTING i_call TYPE csequence RETURNING VALUE(r) TYPE abap_bool.
+  PRIVATE SECTION.
+    " without test tables CALL ends the test: no statement of this class may reach a real table
+    CLASS-DATA gv_doubles TYPE abap_bool.
+    METHODS allowed IMPORTING i_auth TYPE csequence RETURNING VALUE(r) TYPE abap_bool.
+    " notes the call; the result says whether it has an effect
+    METHODS call IMPORTING i_name TYPE csequence i_with TYPE csequence DEFAULT '' RETURNING VALUE(r) TYPE abap_bool.
+ENDCLASS.
+
+
 CLASS ltc_rules DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
   PUBLIC SECTION.
     INTERFACES lif_test.
@@ -3851,7 +3885,7 @@ CLASS ltc_rules IMPLEMENTATION.
   METHOD setup.
     CLEAR: p_json, p_srvb, p_jobc, p_cat, p_cattl, p_semobj, p_action, p_ui5id, p_bsp, p_title, p_subtl, p_role, p_user.
     p_start = abap_true.
-    mo_cut = NEW #( ).
+    mo_cut = ltd_sap=>deployer( ).
   ENDMETHOD.
 
   METHOD covers_value.
@@ -3957,7 +3991,7 @@ CLASS ltc_rules IMPLEMENTATION.
                                 ( `{"apps":[{"catalog":"A"}` )
                                 ( `{"apps":[{"catalog":"A"}]` )
                                 ( `no json` ) ) INTO DATA(lv_json).
-      mo_cut = NEW #( ).
+      mo_cut = ltd_sap=>deployer( ).
       p_json = lv_json.
       mo_cut->read_input( ).
       cl_abap_unit_assert=>assert_char_cp( act = mo_cut->mv_error exp = `P_JSON is no valid JSON*` msg = lv_json ).
@@ -4062,7 +4096,7 @@ CLASS ltc_su24 IMPLEMENTATION.
     p_trkorr = 'TSTK900001'.
     p_nodisp = abap_true.
     CLEAR p_facnac.
-    mo_cut = NEW #( ).
+    mo_cut = ltd_sap=>deployer( ).
   ENDMETHOD.
 
   METHOD given_su24.
@@ -4387,7 +4421,7 @@ CLASS ltc_role IMPLEMENTATION.
     CLEAR: p_part, p_bcat, p_sbas.
     p_role = 'ZTEST_ROLE'.
     p_user = 'ZTEST_USER'.
-    mo_cut = NEW #( ).
+    mo_cut = ltd_sap=>deployer( ).
   ENDMETHOD.
 
   METHOD given_role.
@@ -4673,7 +4707,7 @@ CLASS ltc_launchpad IMPLEMENTATION.
     p_newcat = abap_true.
     lt_zone = VALUE #( ( client = sy-mandt tzonesys = 'UTC' ) ).
     go_sql->insert_test_data( lt_zone ).
-    mo_cut = NEW #( ).
+    mo_cut = ltd_sap=>deployer( ).
     mo_cut->ms_content-catalogs = VALUE #( ( id = c_tech ) ).
     mo_cut->ms_content-apps = VALUE #( ( catalog = c_tech semantic_object = `ZObject` action = `manage`
                                          ui5_app_id = `z.test` bsp = `ZTEST_BSP` ) ).
@@ -5031,31 +5065,34 @@ CLASS lcx_with_details IMPLEMENTATION.
 ENDCLASS.
 
 
-" SAP in the real runs of the tests: notes every call and leaves in the test tables what SAP leaves.
-" A call named in MT_IDLE changes nothing, the one in MV_RAISES raises an exception
-CLASS ltd_sap DEFINITION FINAL FOR TESTING.
-  PUBLIC SECTION.
-    INTERFACES: lif_auth, lif_gui, lif_su24, lif_launchpad, lif_role.
-    DATA mt_calls    TYPE string_table.
-    DATA mt_denied   TYPE string_table.
-    DATA mt_idle     TYPE string_table.
-    DATA mv_raises   TYPE string.
-    DATA mv_rc       TYPE i.
-    DATA mt_return   TYPE bapirettab.
-    DATA mt_messages TYPE cts_messages.
-    DATA mt_service  TYPE usobhash_t.
-    DATA mt_chip     TYPE lif_launchpad=>tt_chip.
-    DATA mt_title    TYPE lif_launchpad=>tt_title.
-    DATA mv_reason   TYPE string.
-    DATA mv_shown    TYPE i.
-    DATA mt_text     TYPE string_table.
-    METHODS called IMPORTING i_call TYPE csequence RETURNING VALUE(r) TYPE abap_bool.
-  PRIVATE SECTION.
-    METHODS allowed IMPORTING i_auth TYPE csequence RETURNING VALUE(r) TYPE abap_bool.
-    " notes the call; the result says whether it has an effect
-    METHODS call IMPORTING i_name TYPE csequence i_with TYPE csequence DEFAULT '' RETURNING VALUE(r) TYPE abap_bool.
-ENDCLASS.
 CLASS ltd_sap IMPLEMENTATION.
+  METHOD deployer.
+    DATA(lo_sap) = NEW ltd_sap( ).
+    r = NEW #( ).
+    r->mi_auth      = lo_sap.
+    r->mi_gui       = lo_sap.
+    r->mi_su24      = lo_sap.
+    r->mi_launchpad = lo_sap.
+    r->mi_role      = lo_sap.
+  ENDMETHOD.
+
+  METHOD check_doubles.
+    " a new test table is empty, the real ones are not
+    doubles_gone( ).
+    LOOP AT VALUE string_table( ( `/UI2/PB_C_PAGEM` ) ( `/UI5/APPIDX` ) ( `AGR_1016` ) ( `AGR_1251` ) ( `AGR_BUFFI` )
+                                ( `AGR_DEFINE` ) ( `AGR_TEXTS` ) ( `AGR_USERS` ) ( `E070` ) ( `E071` )
+                                ( `SUI_TM_MM_APP` ) ( `SUI_TM_MM_CAT` ) ( `USOBT_C` ) ( `USOBX_C` ) ( `USR10` )
+                                ( `UST04` ) ) INTO DATA(lv_table).
+      SELECT SINGLE @abap_true FROM (lv_table) INTO @DATA(lv_filled).
+      cl_abap_unit_assert=>assert_subrc( exp = 4 msg = |{ lv_table } is no test table| ).
+    ENDLOOP.
+    gv_doubles = abap_true.
+  ENDMETHOD.
+
+  METHOD doubles_gone.
+    CLEAR gv_doubles.
+  ENDMETHOD.
+
   METHOD called.
     LOOP AT mt_calls TRANSPORTING NO FIELDS WHERE table_line CP i_call.
       r = abap_true.
@@ -5067,6 +5104,7 @@ CLASS ltd_sap IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD call.
+    cl_abap_unit_assert=>assert_true( act = gv_doubles msg = |{ i_name }: no test tables, nothing written| ).
     APPEND condense( |{ i_name } { i_with }| ) TO mt_calls.
     IF mv_raises = i_name.
       RAISE EXCEPTION NEW lcx_with_details( ).
@@ -5455,9 +5493,11 @@ CLASS ltc_steps IMPLEMENTATION.
       ( 'TTZCU' ) ( 'SUI_TM_MM_CAT' ) ( 'SUI_TM_MM_APP' ) ( '/UI2/PB_C_CHIP' ) ( '/UI2/PB_C_CHIPM' )
       ( '/UI2/PB_C_PAGE' ) ( '/UI2/PB_C_PAGEM' )
       ( 'USR02' ) ( 'O2APPL' ) ( '/UI5/APPIDX' ) ) ).
+    ltd_sap=>check_doubles( ).
   ENDMETHOD.
 
   METHOD class_teardown.
+    ltd_sap=>doubles_gone( ).
     go_sql->destroy( ).
   ENDMETHOD.
 
