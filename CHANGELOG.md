@@ -8,12 +8,12 @@
 
 - If the BSP application of the app is not in the system, the result says so (`LP_APP_WAITING`). Earlier versions
   did not create the app and gave no reason.
-- With a cross-client business catalog, the technical catalog stays in an existing role until the business catalog
-  has all its apps. Earlier versions removed it at once, and the role could lose your app.
+- A role could lose your app if its business catalog is cross-client: step 2 removed the technical catalog from the
+  role at once. Now it stays there until the business catalog has all its apps.
 - A program that starts the report with invalid JSON in `P_JSON` gets the row `CONTENT_ERROR`. Earlier versions
   returned an empty result, as if there was nothing to do.
 
-What to do: pull the repository again, or replace the source of your copy. If you entered a cross-client business
+What to do: pull the repository in abapGit, or replace the source of your copy. If you entered a cross-client business
 catalog in version 0.3.0 or earlier, check that your roles still have your app. If not, add the app to the business
 catalog in `/UI2/FLPCM_CONF`, then update the role in PFCG:
 [Business catalog](https://github.com/brandeis-consulting/abap-fiori-deployer/blob/main/docs/usage.md#business-catalog)

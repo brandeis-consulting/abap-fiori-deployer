@@ -74,8 +74,8 @@ place of the technical catalog.
 - **The role gets all apps of the business catalog**, not only yours.
 - **A cross-client business catalog is not changed.** It was made in `/UI2/FLPCM_CONF`, and step 2 shows the row
   `BCAT_FOREIGN` for it. Add your app to it there, after step 1 and before step 2.
-  - If the row gives a number, references are missing: tiles and target mappings, so one app can count more than once.
-    Without a number, the catalog is complete.
+  - If the row names a number of missing references, the business catalog does not have all apps yet. One app can have
+    several references (tile, target mapping). If the row names no number, the catalog is complete.
   - While references are missing, a technical catalog that is already in the role stays there. A role without it does
     not get your app.
   - If you added the app only after step 2, run step 2 again: it removes the technical catalog from the role. If the
