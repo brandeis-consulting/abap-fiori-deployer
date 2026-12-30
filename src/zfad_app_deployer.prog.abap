@@ -76,7 +76,8 @@ REPORT zfad_app_deployer.
 *&             customizing) - PRGN_RFC_ADD_USERS /
 *&             PRGN_USER_ASSIGNMENT_CHANGE (CL_PRGN_TOOLS)
 *&
-*& Findings (category - what happens; EXPLAIN in the list says more):
+*& Findings (category - what happens; the details below the list say
+*& more):
 *&  Developer
 *&  LP_CATALOG    technical catalog missing: created (CL_SUI_TM_CAT_WRITER)
 *&                in P_FACNAC, recorded in P_TRKORR
@@ -309,6 +310,12 @@ PARAMETERS p_cache TYPE abap_bool NO-DISPLAY.
 " the role stays, only the entries of the part leave it
 PARAMETERS p_part TYPE abap_bool NO-DISPLAY.
 
+" result in the dialog: the list above, the complete texts of the chosen row below. The screen is only
+" the frame for the two controls (LCL_GUI)
+SELECTION-SCREEN BEGIN OF SCREEN 2000 TITLE t_list.
+  SELECTION-SCREEN COMMENT /1(1) t_dummy.
+SELECTION-SCREEN END OF SCREEN 2000.
+
 
 " the unit test classes implement it and so reach the private methods
 INTERFACE lif_test.
@@ -398,8 +405,18 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
     METHODS lock_steps IMPORTING i_dialog TYPE abap_bool.
     CLASS-METHODS lock_field CHANGING cs_screen TYPE screen.
     CLASS-METHODS input_error RETURNING VALUE(r) TYPE string.
-    " double-click on a SU24 finding: the application in transaction SU24
-    METHODS open_su24 FOR EVENT double_click OF cl_salv_events_table IMPORTING row.
+    " columns of the list; one without width is as wide as its texts
+    TYPES: BEGIN OF ty_column,
+             name   TYPE lvc_fname,
+             title  TYPE string,
+             width  TYPE i,
+             hidden TYPE abap_bool,   " can be added with the layout
+           END OF ty_column,
+           tt_column TYPE STANDARD TABLE OF ty_column WITH EMPTY KEY.
+    " the complete texts of the row below the list
+    METHODS on_double_click FOR EVENT double_click OF cl_salv_events_table IMPORTING row.
+    " the same; on the object name of a SU24 finding: transaction SU24
+    METHODS on_link_click FOR EVENT link_click OF cl_salv_events_table IMPORTING row column.
     CLASS-METHODS explain IMPORTING i_category TYPE csequence RETURNING VALUE(r) TYPE string.
 
   PRIVATE SECTION.
@@ -417,13 +434,19 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
              category TYPE c LENGTH 14,
              object   TYPE trobjtype,
              obj_name TYPE sobj_name,
-             info     TYPE c LENGTH 255,
-             action   TYPE c LENGTH 40,
-             result   TYPE c LENGTH 255,
+             info     TYPE string,
+             action   TYPE string,
+             result   TYPE string,
              explain  TYPE string,
+             celltype TYPE salv_t_int4_column, " cells to click
            END OF ty_out.
     DATA mt_out TYPE STANDARD TABLE OF ty_out WITH EMPTY KEY. " rows of the list (sorted by the user)
 
+    METHODS list_columns IMPORTING i_background TYPE abap_bool RETURNING VALUE(rt) TYPE tt_column.
+    " the texts of one row as HTML
+    METHODS details IMPORTING is_out TYPE ty_out RETURNING VALUE(r) TYPE string.
+    " false: the application is not known to SU24
+    METHODS open_su24 IMPORTING is_out TYPE ty_out RETURNING VALUE(r) TYPE abap_bool.
     METHODS read_input.
     " text of the error if P_JSON is no complete JSON object, empty if it is one
     CLASS-METHODS json_error IMPORTING i_json TYPE string RETURNING VALUE(r) TYPE string.
@@ -580,7 +603,10 @@ ENDINTERFACE.
 
 " SAP GUI
 INTERFACE lif_gui.
-  METHODS show_list IMPORTING io_deployer TYPE REF TO lcl_deployer CHANGING ct_list TYPE STANDARD TABLE.
+  METHODS show_list IMPORTING io_deployer TYPE REF TO lcl_deployer it_column TYPE lcl_deployer=>tt_column
+                    CHANGING  ct_list     TYPE STANDARD TABLE.
+  " the texts of one row, below the list
+  METHODS show_details IMPORTING i_html TYPE string.
   " the editor of SU24 (table set C) for one application; it takes no proposed values
   METHODS open_su24 IMPORTING i_name TYPE usobhash-name i_type TYPE usobhash-type RETURNING VALUE(r) TYPE abap_bool.
   METHODS message IMPORTING i_text TYPE string.
@@ -737,18 +763,124 @@ ENDCLASS.
 CLASS lcl_gui DEFINITION FINAL.
   PUBLIC SECTION.
     INTERFACES lif_gui.
+    " screen 2000: the controls at PBO, their events at PAI
+    CLASS-METHODS list_output.
+    CLASS-METHODS list_input.
+  PRIVATE SECTION.
+    CLASS-DATA go_shown TYPE REF TO lcl_gui.   " the one whose list is on screen 2000
+    DATA mo_deployer TYPE REF TO lcl_deployer.
+    DATA mt_column   TYPE lcl_deployer=>tt_column.
+    DATA mr_list     TYPE REF TO data.
+    DATA mo_dock     TYPE REF TO cl_gui_docking_container.
+    DATA mo_html     TYPE REF TO cl_gui_html_viewer.
+    DATA mo_salv     TYPE REF TO cl_salv_table.
+    " without container: full screen (background: the spool)
+    METHODS build_list IMPORTING io_parent TYPE REF TO cl_gui_container OPTIONAL.
 ENDCLASS.
 CLASS lcl_gui IMPLEMENTATION.
   METHOD lif_gui~show_list.
+    mo_deployer = io_deployer.
+    mt_column   = it_column.
+    mr_list     = REF #( ct_list ).
+    IF sy-batch = abap_true.
+      build_list( ).
+      RETURN.
+    ENDIF.
+    go_shown = me.
+    CALL SELECTION-SCREEN 2000.
+    IF mo_dock IS BOUND.
+      mo_dock->free( EXCEPTIONS OTHERS = 1 ).
+    ENDIF.
+    CLEAR: go_shown, mo_dock, mo_html, mo_salv, mr_list.
+  ENDMETHOD.
+
+  METHOD list_output.
+    " only a frame: no execute or variant functions; the controls once per list
+    DATA lt_exclude TYPE STANDARD TABLE OF sy-ucomm WITH EMPTY KEY.
+    lt_exclude = VALUE #( ( 'ONLI' ) ( 'PRIN' ) ( 'SPOS' ) ( 'SJOB' ) ( 'GET' ) ( 'VDEL' ) ( 'VSHO' ) ( 'LVUV' ) ).
+    CALL FUNCTION 'RS_SET_SELSCREEN_STATUS'
+      EXPORTING
+        p_status  = sy-pfkey
+      TABLES
+        p_exclude = lt_exclude.
+    CLEAR t_dummy.   " the screen needs an element, but shows none
+    IF go_shown IS NOT BOUND OR go_shown->mo_dock IS BOUND.
+      RETURN.
+    ENDIF.
+    go_shown->mo_dock = NEW #( repid = sy-repid dynnr = '2000'
+                               side  = cl_gui_docking_container=>dock_at_top ratio = 95 ).
+    DATA(lo_split) = NEW cl_gui_splitter_container( parent = go_shown->mo_dock rows = 2 columns = 1 ).
+    lo_split->set_row_height( EXPORTING id = 1 height = 60 EXCEPTIONS OTHERS = 1 ).
+    go_shown->build_list( lo_split->get_container( row = 1 column = 1 ) ).
+    go_shown->mo_html = NEW #( parent = lo_split->get_container( row = 2 column = 1 ) ).
+    go_shown->mo_deployer->on_double_click( row = 1 ).
+  ENDMETHOD.
+
+  METHOD list_input.
+    " clicks in the list reach their handlers
+    cl_gui_cfw=>dispatch( ).
+  ENDMETHOD.
+
+  METHOD build_list.
+    FIELD-SYMBOLS <lt_list> TYPE STANDARD TABLE.
+    ASSIGN mr_list->* TO <lt_list>.
     TRY.
-        cl_salv_table=>factory( IMPORTING r_salv_table = DATA(lo_salv) CHANGING t_table = ct_list ).
-        lo_salv->get_columns( )->set_optimize( abap_true ).
-        lo_salv->get_functions( )->set_all( abap_true ).
-        SET HANDLER io_deployer->open_su24 FOR lo_salv->get_event( ).
-        lo_salv->display( ).
-      CATCH cx_salv_msg INTO DATA(lx_salv).
+        IF io_parent IS BOUND.
+          cl_salv_table=>factory( EXPORTING r_container  = io_parent
+                                  IMPORTING r_salv_table = mo_salv
+                                  CHANGING  t_table      = <lt_list> ).
+        ELSE.
+          cl_salv_table=>factory( IMPORTING r_salv_table = mo_salv CHANGING t_table = <lt_list> ).
+        ENDIF.
+        DATA(lo_columns) = mo_salv->get_columns( ).
+        IF io_parent IS BOUND.
+          lo_columns->set_cell_type_column( 'CELLTYPE' ).
+        ENDIF.
+        LOOP AT mt_column INTO DATA(ls_column).
+          DATA(lo_column) = lo_columns->get_column( ls_column-name ).
+          lo_column->set_short_text( CONV #( ls_column-title ) ).
+          lo_column->set_medium_text( CONV #( ls_column-title ) ).
+          lo_column->set_long_text( CONV #( ls_column-title ) ).
+          lo_column->set_visible( xsdbool( ls_column-hidden = abap_false ) ).
+          IF ls_column-width > 0.
+            lo_column->set_output_length( CONV #( ls_column-width ) ).
+          ELSE.
+            lo_columns->set_optimize( abap_true ).
+          ENDIF.
+        ENDLOOP.
+        mo_salv->get_functions( )->set_all( abap_true ).
+        SET HANDLER mo_deployer->on_double_click FOR mo_salv->get_event( ).
+        SET HANDLER mo_deployer->on_link_click FOR mo_salv->get_event( ).
+        mo_salv->display( ).
+      CATCH cx_salv_msg cx_salv_not_found cx_salv_data_error INTO DATA(lx_salv).
         MESSAGE lx_salv TYPE 'I'.
     ENDTRY.
+  ENDMETHOD.
+
+  METHOD lif_gui~show_details.
+    TYPES ty_raw TYPE x LENGTH 255.
+    DATA lt_raw TYPE STANDARD TABLE OF ty_raw WITH EMPTY KEY.
+    DATA lv_url TYPE c LENGTH 250.
+    IF mo_html IS NOT BOUND.
+      RETURN.
+    ENDIF.
+    DATA(lv_html) = cl_abap_codepage=>convert_to(
+      `<html><head><meta charset="utf-8"></head><body style="font-family:Arial,sans-serif;font-size:10pt">` &&
+      i_html && `</body></html>` ).
+    DATA(lv_size) = xstrlen( lv_html ).
+    DATA(lv_off) = 0.
+    WHILE lv_off < lv_size.
+      DATA(lv_len) = nmin( val1 = 255 val2 = lv_size - lv_off ).
+      APPEND lv_html+lv_off(lv_len) TO lt_raw.
+      lv_off += 255.
+    ENDWHILE.
+    mo_html->load_data( EXPORTING type = 'text' subtype = 'html' size = lv_size
+                        IMPORTING assigned_url = lv_url
+                        CHANGING  data_table   = lt_raw
+                        EXCEPTIONS OTHERS      = 1 ).
+    IF sy-subrc = 0.
+      mo_html->show_url( EXPORTING url = lv_url EXCEPTIONS OTHERS = 1 ).
+    ENDIF.
   ENDMETHOD.
 
   METHOD lif_gui~open_su24.
@@ -3785,17 +3917,75 @@ CLASS lcl_deployer IMPLEMENTATION.
     IF mt_out IS INITIAL.
       APPEND VALUE #( category = 'OK' info = `Nothing to do: the content exists` ) TO mt_out.
     ENDIF.
-    mi_gui->show_list( EXPORTING io_deployer = me CHANGING ct_list = mt_out ).
+    " a click shows the texts below, on the object name of a SU24 finding it opens SU24
+    LOOP AT mt_out ASSIGNING FIELD-SYMBOL(<ls_out>).
+      <ls_out>-celltype = VALUE #( ( columnname = 'CATEGORY' value = if_salv_c_cell_type=>hotspot )
+                                   ( columnname = 'INFO'     value = if_salv_c_cell_type=>hotspot ) ).
+      IF <ls_out>-category CP 'SU24_*' AND <ls_out>-category <> 'SU24_WAITING'.
+        APPEND VALUE #( columnname = 'OBJ_NAME' value = if_salv_c_cell_type=>hotspot ) TO <ls_out>-celltype.
+      ENDIF.
+    ENDLOOP.
+    t_list = COND #( WHEN p_test = abap_true THEN `Result of the test run` ELSE `Result of the run` ).
+    mi_gui->show_list( EXPORTING io_deployer = me it_column = list_columns( sy-batch ) CHANGING ct_list = mt_out ).
+  ENDMETHOD.
+
+
+  METHOD list_columns.
+    " one screen wide; a test run shows the planned action, a real run or an error the result.
+    " A spool has no details: it keeps every column
+    DATA(lv_result) = xsdbool( p_test = abap_false OR line_exists( mt_rows[ failed = abap_true ] ) ).
+    rt = VALUE #( ( name = 'CATEGORY' title = `Check`       width = 15 )
+                  ( name = 'OBJECT'   title = `Type`        width = 6 )
+                  ( name = 'OBJ_NAME' title = `Object`      width = 30 )
+                  ( name = 'INFO'     title = `Finding`     width = 60 )
+                  ( name = 'ACTION'   title = `Action`      width = 35 hidden = lv_result )
+                  ( name = 'RESULT'   title = `Result`      width = 45 hidden = xsdbool( lv_result = abap_false ) )
+                  ( name = 'EXPLAIN'  title = `Explanation` width = 60 hidden = abap_true ) ).
+    IF i_background = abap_true.
+      LOOP AT rt ASSIGNING FIELD-SYMBOL(<ls_column>).
+        CLEAR: <ls_column>-width, <ls_column>-hidden.
+      ENDLOOP.
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD details.
+    LOOP AT list_columns( abap_true ) INTO DATA(ls_column).
+      ASSIGN COMPONENT ls_column-name OF STRUCTURE is_out TO FIELD-SYMBOL(<lv_text>).
+      CHECK sy-subrc = 0 AND <lv_text> IS NOT INITIAL.
+      r = r && |<tr><td valign="top"><b>{ ls_column-title }</b></td><td>{ escape( val    = |{ <lv_text> }|
+                                                                                  format = cl_abap_format=>e_html_text ) }</td></tr>|.
+    ENDLOOP.
+    IF line_exists( is_out-celltype[ columnname = 'OBJ_NAME' ] ).
+      r = r && `<tr><td></td><td>Click the object in the list to open it in transaction SU24.</td></tr>`.
+    ENDIF.
+    r = |<table cellpadding="3">{ r }</table>|.
+  ENDMETHOD.
+
+
+  METHOD on_double_click.
+    READ TABLE mt_out INTO DATA(ls_out) INDEX row.
+    CHECK sy-subrc = 0.
+    mi_gui->show_details( details( ls_out ) ).
+  ENDMETHOD.
+
+
+  METHOD on_link_click.
+    READ TABLE mt_out INTO DATA(ls_out) INDEX row.
+    CHECK sy-subrc = 0.
+    IF column = 'OBJ_NAME' AND ls_out-category CP 'SU24_*' AND open_su24( ls_out ) = abap_true.
+      RETURN.
+    ENDIF.
+    on_double_click( row ).
   ENDMETHOD.
 
 
   METHOD open_su24.
-    READ TABLE mt_out INTO DATA(ls_out) INDEX row.
-    CHECK sy-subrc = 0 AND ls_out-category CP 'SU24_*'.
     SELECT SINGLE name, type FROM usobhash
-      WHERE pgmid = 'R3TR' AND object = @ls_out-object AND obj_name = @ls_out-obj_name
+      WHERE pgmid = 'R3TR' AND object = @is_out-object AND obj_name = @is_out-obj_name
       INTO @DATA(ls_hash).
     CHECK sy-subrc = 0.
+    r = abap_true.
     IF mi_auth->su24( ) = abap_false.
       mi_gui->message( `No authorization for transaction SU24` ).
       RETURN.
@@ -3812,6 +4002,10 @@ INITIALIZATION.
   lcl_deployer=>screen_texts( ).
 
 AT SELECTION-SCREEN OUTPUT.
+  IF sy-dynnr = '2000'.
+    lcl_gui=>list_output( ).
+    RETURN.
+  ENDIF.
   NEW lcl_deployer( )->lock_steps( xsdbool( sy-batch = abap_false AND p_nodisp = abap_false ) ).
   LOOP AT SCREEN.
     lcl_deployer=>lock_field( CHANGING cs_screen = screen ).
@@ -3819,6 +4013,10 @@ AT SELECTION-SCREEN OUTPUT.
   ENDLOOP.
 
 AT SELECTION-SCREEN.
+  IF sy-dynnr = '2000'.
+    lcl_gui=>list_input( ).
+    RETURN.
+  ENDIF.
   " required fields of the chosen steps - only when the report is executed from its screen;
   " a cache-only run (P_CACHE) needs none of them
   CHECK p_json IS INITIAL AND p_cache = abap_false AND ( sscrfields-ucomm = 'ONLI' OR sscrfields-ucomm = 'SJOB' OR sscrfields-ucomm = 'PRIN' ).
@@ -3852,6 +4050,8 @@ CLASS ltd_sap DEFINITION FINAL FOR TESTING.
     DATA mt_title    TYPE lif_launchpad=>tt_title.
     DATA mv_reason   TYPE string.
     DATA mv_shown    TYPE i.
+    DATA mt_column   TYPE lcl_deployer=>tt_column.
+    DATA mv_html     TYPE string.
     DATA mt_text     TYPE string_table.
     " a deployer that calls this double instead of SAP
     CLASS-METHODS deployer RETURNING VALUE(r) TYPE REF TO lcl_deployer.
@@ -5157,6 +5357,10 @@ CLASS ltd_sap IMPLEMENTATION.
 
   METHOD lif_gui~show_list.
     mv_shown = lines( ct_list ).
+    mt_column = it_column.
+  ENDMETHOD.
+  METHOD lif_gui~show_details.
+    mv_html = i_html.
   ENDMETHOD.
   METHOD lif_gui~open_su24.
     r = call( i_name = `open_su24` i_with = |{ i_name } { i_type }| ).
@@ -5486,6 +5690,8 @@ CLASS ltc_steps DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
     METHODS screen_has_texts FOR TESTING.
     METHODS input_required FOR TESTING.
     METHODS list_shown FOR TESTING.
+    METHODS list_columns_shown FOR TESTING.
+    METHODS list_shows_details FOR TESTING.
     METHODS list_opens_su24 FOR TESTING.
     METHODS one_finding_only FOR TESTING.
     METHODS install_and_uninstall FOR TESTING.
@@ -7017,20 +7223,88 @@ CLASS ltc_steps IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_out[ 1 ]-category exp = 'OK' ).
   ENDMETHOD.
 
+  METHOD list_columns_shown.
+    " test run: the planned action; the long texts are hidden
+    p_nodisp = abap_false.
+    p_cache  = abap_true.
+    mo_cut->run( ).
+    cl_abap_unit_assert=>assert_equals( act = lines( mo_sap->mt_column ) exp = 7 ).
+    LOOP AT mo_sap->mt_column INTO DATA(ls_column).
+      cl_abap_unit_assert=>assert_not_initial( act = ls_column-title msg = ls_column-name ).
+      cl_abap_unit_assert=>assert_equals( act = ls_column-hidden msg = ls_column-name
+        exp = xsdbool( ls_column-name = 'RESULT' OR ls_column-name = 'EXPLAIN' ) ).
+    ENDLOOP.
+    " an error in the test run: its text instead of the action
+    mo_cut->mt_rows = VALUE #( ( category = 'LP_CATALOG' failed = abap_true ) ).
+    DATA(lt_column) = mo_cut->list_columns( abap_false ).
+    cl_abap_unit_assert=>assert_false( lt_column[ name = 'RESULT' ]-hidden ).
+    cl_abap_unit_assert=>assert_true( lt_column[ name = 'ACTION' ]-hidden ).
+    " real run: the result
+    CLEAR mo_cut->mt_rows.
+    p_test = abap_false.
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->list_columns( abap_false ) exp = lt_column ).
+    " background: every column, as wide as its texts
+    LOOP AT mo_cut->list_columns( abap_true ) INTO ls_column.
+      cl_abap_unit_assert=>assert_false( ls_column-hidden ).
+      cl_abap_unit_assert=>assert_initial( ls_column-width ).
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD list_shows_details.
+    " complete, also behind 255 characters, and no HTML of the texts is carried out
+    DATA(lv_long) = repeat( val = `x` occ = 300 ) && `<b>&`.
+    mo_cut->mt_rows = VALUE #( ( category = 'LP_APP' object = 'UIAD' obj_name = 'ZTest-show' info = lv_long
+                                 action = lv_long result = lv_long ) ).
+    mo_cut->display( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_out[ 1 ]-info exp = lv_long ).
+    mo_cut->on_double_click( row = 1 ).
+    cl_abap_unit_assert=>assert_equals( exp = 3
+      act = count( val = mo_sap->mv_html sub = repeat( val = `x` occ = 300 ) && `&lt;b&gt;&amp;</td>` ) ).
+    LOOP AT VALUE string_table( ( `Check` ) ( `Type` ) ( `Object` ) ( `Finding` ) ( `Action` ) ( `Result` )
+                                ( `Explanation` ) ) INTO DATA(lv_title).
+      cl_abap_unit_assert=>assert_char_cp( act = mo_sap->mv_html exp = |*<b>{ lv_title }</b></td><td>*| ).
+    ENDLOOP.
+    " a hint has no action and no result; no row: nothing happens
+    mo_cut->mt_out = VALUE #( ( category = 'LP_APP_WAITING' ) ).
+    mo_cut->on_double_click( row = 1 ).
+    cl_abap_unit_assert=>assert_char_np( act = mo_sap->mv_html exp = '*<b>Action*' ).
+    CLEAR mo_sap->mv_html.
+    mo_cut->on_double_click( row = 2 ).
+    mo_cut->on_link_click( row = 2 column = 'INFO' ).
+    cl_abap_unit_assert=>assert_initial( mo_sap->mv_html ).
+  ENDMETHOD.
+
   METHOD list_opens_su24.
     given_job( ).
     mo_cut->mt_out = VALUE #( ( category = 'LP_APP' ) ( category = 'SU24_DIFFERS' object = 'SAJC' obj_name = c_job ) ).
-    mo_cut->open_su24( row = 1 ).
+    " only the object name of a SU24 row, everything else shows the texts
+    mo_cut->on_link_click( row = 1 column = 'OBJ_NAME' ).
+    mo_cut->on_link_click( row = 2 column = 'INFO' ).
     cl_abap_unit_assert=>assert_initial( mo_sap->mt_calls ).
-    mo_cut->open_su24( row = 2 ).
+    CLEAR mo_sap->mv_html.
+    mo_cut->on_link_click( row = 2 column = 'OBJ_NAME' ).
+    cl_abap_unit_assert=>assert_initial( mo_sap->mv_html ).
     cl_abap_unit_assert=>assert_equals( act = mo_sap->mt_calls exp = VALUE string_table( ( |open_su24 { c_hash } HT| ) ) ).
     cl_abap_unit_assert=>assert_initial( mo_sap->mt_text ).
     mo_sap->mt_idle = VALUE #( ( `open_su24` ) ).
-    mo_cut->open_su24( row = 2 ).
+    mo_cut->on_link_click( row = 2 column = 'OBJ_NAME' ).
     mo_sap->mt_denied = VALUE #( ( `SU24` ) ).
-    mo_cut->open_su24( row = 2 ).
+    mo_cut->on_link_click( row = 2 column = 'OBJ_NAME' ).
     cl_abap_unit_assert=>assert_equals( act = mo_sap->mt_text exp = VALUE string_table(
       ( `SU24 does not open this application - start transaction SU24` ) ( `No authorization for transaction SU24` ) ) ).
+    " the list marks the object name of such a row as a link, the texts say so
+    mo_cut->mt_rows = VALUE #( ( category = 'SU24_DIFFERS' ) ( category = 'SU24_WAITING' ) ( category = 'LP_APP' ) ).
+    mo_cut->display( ).
+    DO 3 TIMES.
+      mo_cut->on_double_click( sy-index ).
+      cl_abap_unit_assert=>assert_equals( act = xsdbool( mo_sap->mv_html CS 'to open it in transaction SU24' )
+                                          exp = xsdbool( sy-index = 1 ) ).
+    ENDDO.
+    CLEAR mo_sap->mv_html.
+    " not known to SU24 yet: the texts
+    mo_cut->mt_out = VALUE #( ( category = 'SU24_WAITING' object = 'SAJC' obj_name = 'ZTEST_UNKNOWN' ) ).
+    mo_cut->on_link_click( row = 1 column = 'OBJ_NAME' ).
+    cl_abap_unit_assert=>assert_not_initial( mo_sap->mv_html ).
   ENDMETHOD.
 
   METHOD one_finding_only.
