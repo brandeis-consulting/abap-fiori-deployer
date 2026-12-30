@@ -13,13 +13,10 @@
 - A program that starts the report with invalid JSON in `P_JSON` gets the row `CONTENT_ERROR`. Earlier versions
   returned an empty result, as if there was nothing to do.
 
-What to do: replace the report. If you entered a cross-client business catalog in version 0.3.0 or earlier, check that
-your roles still have your app:
+What to do: pull the repository again, or replace the source of your copy. If you entered a cross-client business
+catalog in version 0.3.0 or earlier, check that your roles still have your app. If not, add the app to the business
+catalog in `/UI2/FLPCM_CONF`, then update the role in PFCG:
 [Business catalog](https://github.com/brandeis-consulting/abap-fiori-deployer/blob/main/docs/usage.md#business-catalog)
-
-**Added**
-
-- The report contains unit tests.
 
 ## v0.3.0 – 2026-12-29
 
