@@ -12,6 +12,8 @@
   role at once. Now it stays there until the business catalog has all apps of the technical catalog.
 - A program that starts the report with invalid JSON in `P_JSON` gets the row `CONTENT_ERROR`. Earlier versions
   returned an empty result, as if there was nothing to do.
+- The result says at the top whether it was a test run and how many actions ran or failed. Each row has a status:
+  planned, done, error, warning or info.
 - The result list is narrower and every column has a title. Click a finding to read the full texts of its row below the
   list; earlier versions cut them. SU24 now opens with a click on the object name of a `SU24_` row.
 
