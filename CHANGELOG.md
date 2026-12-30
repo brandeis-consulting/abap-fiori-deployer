@@ -6,10 +6,10 @@
 
 **Fixed**
 
-- If the BSP application of the app is not in the system, the result says so (`LP_APP_WAITING`). Earlier versions
+- The result says when the BSP application of the app is not in the system (`LP_APP_WAITING`). Earlier versions
   did not create the app and gave no reason.
-- A role could lose your app if its business catalog is cross-client: step 2 removed the technical catalog from the
-  role at once. Now it stays there until the business catalog has all its apps.
+- A role with a cross-client business catalog could lose your app: step 2 removed the technical catalog from the
+  role at once. Now it stays there until the business catalog has all apps of the technical catalog.
 - A program that starts the report with invalid JSON in `P_JSON` gets the row `CONTENT_ERROR`. Earlier versions
   returned an empty result, as if there was nothing to do.
 

@@ -24,10 +24,10 @@ run step 2 or step 3 for them.
    | 3 User | assignment of the role to one user | Role, User |
 
 3. Press F8 with **Test run only** (the default) and check the result:
-   - `LP_APP_WAITING`: the BSP application is not in the system, so step 1 would not create the app. Correct **BSP
+   - Row `LP_APP_WAITING`: the BSP application is not in the system, so step 1 would not create the app. Correct **BSP
      application**, or deploy the UI5 application first. Then repeat the test run.
    - No row for the launchpad app: check **Semantic object**. If it is correct, the technical catalog already has an
-     app with this semantic object and action. The deployer does not change it.
+     app with this semantic object and action, and the deployer does not change it.
    - No row for SU24: check **Service binding**. If it is correct, there is nothing to add.
 4. Switch **Test run only** off and run step 1 alone.
 5. Run step 2 as described in [Authorizations of the role](#authorizations-of-the-role).
@@ -74,12 +74,12 @@ place of the technical catalog.
 - **The role gets all apps of the business catalog**, not only yours.
 - **A cross-client business catalog is not changed.** It was made in `/UI2/FLPCM_CONF`, and step 2 shows the row
   `BCAT_FOREIGN` for it. Add your app to it there, after step 1 and before step 2.
-  - If the row names a number of missing references, the business catalog does not have all apps yet. One app can have
-    several references (tile, target mapping). If the row names no number, the catalog is complete.
-  - While references are missing, a technical catalog that is already in the role stays there. A role without it does
-    not get your app.
-  - If you added the app only after step 2, run step 2 again: it removes the technical catalog from the role. If the
-    role did not have the technical catalog, update the role menu in PFCG and generate the profile.
+  - **Check:** the business catalog has the tile and the target mapping of every app of the technical catalog.
+  - **While one is missing,** a technical catalog that is already in the role stays there. A role without it does not
+    get your app.
+  - **You added the app only after step 2:** if the technical catalog is in the role, run step 2 again. It removes the
+    technical catalog from the role. If it is not in the role, step 2 does not add the app. Use PFCG instead:
+    update the role menu, merge the authorizations and generate the profile.
 - **It is not transported.** The other clients that get the role need it too: create it there with SAP's tools, or
   with step 2 of this report and an **empty field Role**.
 - Users of other roles with this business catalog can start the new app only after you update these roles in PFCG.
@@ -141,7 +141,8 @@ To keep the business catalog in the role, run step 2 with an **empty field Role*
 ### Step 2: the business catalog
 
 The business catalog stays and loses the references to your app. **If Service binding or Semantic object is empty, it
-loses the references to all apps of the technical catalog.** A cross-client business catalog is not changed.
+loses the references to all apps of the technical catalog.** A cross-client business catalog is not changed:
+remove your app from it in `/UI2/FLPCM_CONF`.
 
 ### Step 3: the user
 
