@@ -317,6 +317,7 @@ ENDINTERFACE.
 INTERFACE lif_auth DEFERRED.
 INTERFACE lif_gui DEFERRED.
 INTERFACE lif_su24 DEFERRED.
+INTERFACE lif_launchpad DEFERRED.
 
 
 CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
@@ -402,6 +403,7 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
     DATA mi_auth      TYPE REF TO lif_auth.
     DATA mi_gui       TYPE REF TO lif_gui.
     DATA mi_su24      TYPE REF TO lif_su24.
+    DATA mi_launchpad TYPE REF TO lif_launchpad.
     DATA ms_content TYPE ty_content.
     DATA mt_rows    TYPE tt_row.
     DATA mv_error   TYPE string.
@@ -598,6 +600,35 @@ INTERFACE lif_su24.
 ENDINTERFACE.
 
 
+" launchpad content, its caches and the UI5 application index. What changes content ends with a commit
+INTERFACE lif_launchpad.
+  TYPES tt_chip  TYPE /ui2/if_pb_api_catalog_extend=>tp_t_chip.
+  TYPES tt_title TYPE /ui2/if_pb_api_catalog_extend=>tp_t_langu_title.
+  METHODS create_catalog IMPORTING is_catalog TYPE lcl_deployer=>ty_catalog
+                                   i_package  TYPE devclass i_request TYPE trkorr
+                         RAISING   cx_static_check cx_dynamic_check.
+  METHODS create_app IMPORTING is_app    TYPE lcl_deployer=>ty_app
+                               i_app_id  TYPE /ui2/ad_mm_app_id
+                               i_tile_id TYPE /ui2/ad_mm_tile_id
+                               i_icf     TYPE string
+                               i_package TYPE devclass i_request TYPE trkorr
+                     RAISING   cx_static_check cx_dynamic_check.
+  METHODS delete_app IMPORTING i_app_id TYPE /ui2/ad_mm_app_id i_request TYPE trkorr
+                     RAISING   cx_static_check cx_dynamic_check.
+  METHODS delete_catalog IMPORTING i_catalog TYPE /ui2/ad_mm_cat_id i_request TYPE trkorr
+                         RAISING   cx_static_check cx_dynamic_check.
+  " business catalog in the customizing layer of this client: open (or create), read, write
+  METHODS open_bcat IMPORTING i_page TYPE csequence RAISING cx_static_check cx_dynamic_check.
+  METHODS read_bcat EXPORTING et_chip TYPE tt_chip et_title TYPE tt_title RAISING cx_static_check cx_dynamic_check.
+  METHODS write_bcat IMPORTING it_chip TYPE tt_chip it_title TYPE tt_title RAISING cx_static_check cx_dynamic_check.
+  METHODS calculate_app_index IMPORTING i_bsp TYPE csequence RAISING cx_static_check cx_dynamic_check.
+  METHODS clear_global_caches RETURNING VALUE(rt_return) TYPE bapirettab.
+  METHODS clear_user_cache IMPORTING i_user TYPE xubname RAISING cx_static_check cx_dynamic_check.
+  " token in the address of the UI5 resources: browsers load them again
+  METHODS delete_cache_token RAISING cx_static_check cx_dynamic_check.
+ENDINTERFACE.
+
+
 CLASS lcl_auth DEFINITION FINAL.
   PUBLIC SECTION.
     INTERFACES lif_auth.
@@ -743,11 +774,125 @@ CLASS lcl_su24 IMPLEMENTATION.
 ENDCLASS.
 
 
+CLASS lcl_launchpad DEFINITION FINAL.
+  PUBLIC SECTION.
+    INTERFACES lif_launchpad.
+  PRIVATE SECTION.
+    DATA mi_bcat TYPE REF TO /ui2/if_pb_api_catalog_extend.
+ENDCLASS.
+CLASS lcl_launchpad IMPLEMENTATION.
+  METHOD lif_launchpad~create_catalog.
+    " via the factory: only it sets the buffer mode in which the writer takes the package
+    DATA(lo_writer) = cl_sui_tm_api_factory=>get_cat_writer_instance( ).
+    lo_writer->clear_buffer( ).
+    lo_writer->add_new_catalog( VALUE #( id          = is_catalog-id
+                                         type        = 'CAT'
+                                         title_table = VALUE #( FOR ls_title IN is_catalog-titles
+                                                                ( langu = ls_title-langu
+                                                                  title = ls_title-title ) ) ) ).
+    lo_writer->write_to_database( iv_package                  = i_package
+                                  iv_transport                = i_request
+                                  iv_transport_selection_mode = 'NO_TRANSPORT_SELECTION'
+                                  iv_do_data_base_commit      = abap_true ).
+  ENDMETHOD.
+
+  METHOD lif_launchpad~create_app.
+    DATA(lo_writer) = cl_sui_tm_api_factory=>get_writer_instance( ).
+    lo_writer->clear_buffer( ).
+    lo_writer->add_new_app_ui5(
+      iv_app_id   = i_app_id
+      is_app_data = VALUE #( cat_id              = is_app-catalog
+                             sem_obj             = is_app-semantic_object
+                             sem_act             = is_app-action
+                             ui5_app_id          = is_app-ui5_app_id
+                             icf_path            = i_icf
+                             form_factor_desktop = abap_true
+                             form_factor_tablet  = abap_true
+                             add_params_allowed  = 'A' )
+      it_tile     = VALUE #( ( tile_id      = i_tile_id
+                               default_tile = abap_true
+                               tile_type    = 'S'
+                               text_table   = VALUE #( FOR ls_text IN is_app-texts
+                                                       ( langu         = ls_text-langu
+                                                         tile_title    = ls_text-title
+                                                         tile_subtitle = ls_text-subtitle ) ) ) ) ).
+    lo_writer->write_to_database( iv_package                  = i_package
+                                  iv_transport                = i_request
+                                  iv_transport_selection_mode = 'NO_TRANSPORT_SELECTION'
+                                  iv_do_data_base_commit      = abap_true ).
+  ENDMETHOD.
+
+  METHOD lif_launchpad~delete_app.
+    DATA(lo_app) = cl_sui_tm_api_factory=>get_modifier_instance( ).
+    lo_app->clear_buffer( ).
+    lo_app->delete_app( VALUE #( app_id = i_app_id ) ).
+    lo_app->write_to_database( iv_package                  = cl_sui_tm_api_factory=>get_package( iv_app_id = i_app_id )
+                               iv_transport                = i_request
+                               iv_transport_selection_mode = 'NO_TRANSPORT_SELECTION'
+                               iv_do_data_base_commit      = abap_true ).
+  ENDMETHOD.
+
+  METHOD lif_launchpad~delete_catalog.
+    DATA(lo_catalog) = cl_sui_tm_api_factory=>get_cat_modifier_instance( ).
+    lo_catalog->clear_buffer( ).
+    lo_catalog->delete_catalog( VALUE #( id = i_catalog ) ).
+    lo_catalog->write_to_database( iv_package                  = cl_sui_tm_api_factory=>get_package( iv_cat_id = i_catalog )
+                                   iv_transport                = i_request
+                                   iv_transport_selection_mode = 'NO_TRANSPORT_SELECTION'
+                                   iv_do_data_base_commit      = abap_true ).
+  ENDMETHOD.
+
+  METHOD lif_launchpad~open_bcat.
+    mi_bcat = NEW /ui2/cl_pb_api_catalog_pub( i_catalog_id = i_page i_is_read_only = abap_false ).
+  ENDMETHOD.
+
+  METHOD lif_launchpad~read_bcat.
+    mi_bcat->get_chips_cust( IMPORTING et_chip = et_chip et_langu_title = et_title ).
+  ENDMETHOD.
+
+  METHOD lif_launchpad~write_bcat.
+    mi_bcat->modify_cust( it_chip = it_chip it_langu_title = it_title iv_transport_enabled = abap_false ).
+    COMMIT WORK.
+  ENDMETHOD.
+
+  METHOD lif_launchpad~calculate_app_index.
+    SUBMIT /ui5/app_index_calculate WITH p_all = abap_false WITH p_repo = i_bsp
+      EXPORTING LIST TO MEMORY AND RETURN.
+    CALL FUNCTION 'LIST_FREE_MEMORY'.
+  ENDMETHOD.
+
+  METHOD lif_launchpad~clear_global_caches.
+    FREE MEMORY ID '/UI2/INVALIDATE_GLOBAL_CACHES'.
+    SUBMIT /ui2/invalidate_global_caches WITH gv_test = abap_false
+                                         WITH gv_exe  = abap_true
+                                         EXPORTING LIST TO MEMORY AND RETURN.
+    CALL FUNCTION 'LIST_FREE_MEMORY'.
+    IMPORT msg = rt_return FROM MEMORY ID '/UI2/INVALIDATE_GLOBAL_CACHES'.
+    FREE MEMORY ID '/UI2/INVALIDATE_GLOBAL_CACHES'.
+  ENDMETHOD.
+
+  METHOD lif_launchpad~clear_user_cache.
+    CALL METHOD ('/UI2/CL_CACHE_MANAGER')=>('INVALIDATE_CACHE')
+      EXPORTING iv_all_users = abap_false iv_user = i_user.
+  ENDMETHOD.
+
+  METHOD lif_launchpad~delete_cache_token.
+    cl_bsp_server_side_cookie=>delete_server_cookie( name                  = `UI2_FLP_CACHEBUSTERTOKEN_UI5`
+                                                     application_name      = `FLP_HTTP_HANDLER`
+                                                     application_namespace = `/UI2`
+                                                     username              = `USER_INDEPENDENT`
+                                                     session_id            = `NONE` ).
+    COMMIT WORK.
+  ENDMETHOD.
+ENDCLASS.
+
+
 CLASS lcl_deployer IMPLEMENTATION.
   METHOD constructor.
     mi_auth      = NEW lcl_auth( ).
     mi_gui       = NEW lcl_gui( ).
     mi_su24      = NEW lcl_su24( ).
+    mi_launchpad = NEW lcl_launchpad( ).
   ENDMETHOD.
 
 
@@ -1472,20 +1617,11 @@ CLASS lcl_deployer IMPLEMENTATION.
       RETURN.
     ENDIF.
     TRY.
-        " via the factory: only it sets the buffer mode in which the writer takes the package
-        DATA(lo_writer) = cl_sui_tm_api_factory=>get_cat_writer_instance( ).
-        lo_writer->clear_buffer( ).
-        lo_writer->add_new_catalog( VALUE #( id          = ls_catalog-id
-                                             type        = 'CAT'
-                                             title_table = VALUE #( FOR ls_title IN ls_catalog-titles
-                                                                    ( langu = ls_title-langu
-                                                                      title = ls_title-title ) ) ) ).
-        lo_writer->write_to_database( iv_package                  = p_facnac
-                                      iv_transport                = request( i_object  = 'UIAC'
-                                                                             i_name    = ls_catalog-id
-                                                                             i_default = p_facnac )
-                                      iv_transport_selection_mode = 'NO_TRANSPORT_SELECTION'
-                                      iv_do_data_base_commit      = abap_true ).
+        mi_launchpad->create_catalog( is_catalog = ls_catalog
+                                      i_package  = p_facnac
+                                      i_request  = request( i_object  = 'UIAC'
+                                                            i_name    = ls_catalog-id
+                                                            i_default = p_facnac ) ).
         r = |Created in { p_facnac }, { rec( i_object = 'UIAC' i_name = ls_catalog-id i_default = p_facnac ) }|.
       CATCH cx_root INTO DATA(lx_error).
         r = fail( |ERROR: { exception_text( lx_error ) }| ).
@@ -1533,36 +1669,19 @@ CLASS lcl_deployer IMPLEMENTATION.
       RETURN.
     ENDIF.
     TRY.
-        DATA(lo_writer) = cl_sui_tm_api_factory=>get_writer_instance( ).
-        lo_writer->clear_buffer( ).
         " stable IDs (same catalog, semantic object and action = same IDs): after an uninstall and a
         " new deployment, business catalogs that reference the app (tile, target mapping) work again
         DATA(lv_key)     = |{ ls_app-catalog }\|{ ls_app-semantic_object }\|{ ls_app-action }|.
         DATA(lv_new_id)  = CONV /ui2/ad_mm_app_id( stable_id( lv_key ) ).
         DATA(lv_tile_id) = CONV /ui2/ad_mm_tile_id( stable_id( |{ lv_key }\|TILE| ) ).
-        lo_writer->add_new_app_ui5(
-          iv_app_id   = lv_new_id
-          is_app_data = VALUE #( cat_id              = ls_app-catalog
-                                 sem_obj             = ls_app-semantic_object
-                                 sem_act             = ls_app-action
-                                 ui5_app_id          = ls_app-ui5_app_id
-                                 icf_path            = lv_icf
-                                 form_factor_desktop = abap_true
-                                 form_factor_tablet  = abap_true
-                                 add_params_allowed  = 'A' )
-          it_tile     = VALUE #( ( tile_id      = lv_tile_id
-                                   default_tile = abap_true
-                                   tile_type    = 'S'
-                                   text_table   = VALUE #( FOR ls_text IN ls_app-texts
-                                                           ( langu         = ls_text-langu
-                                                             tile_title    = ls_text-title
-                                                             tile_subtitle = ls_text-subtitle ) ) ) ) ).
-        lo_writer->write_to_database( iv_package                  = p_facnac
-                                      iv_transport                = request( i_object  = 'UIAD'
-                                                                             i_name    = lv_new_id
-                                                                             i_default = p_facnac )
-                                      iv_transport_selection_mode = 'NO_TRANSPORT_SELECTION'
-                                      iv_do_data_base_commit      = abap_true ).
+        mi_launchpad->create_app( is_app    = ls_app
+                                  i_app_id  = lv_new_id
+                                  i_tile_id = lv_tile_id
+                                  i_icf     = lv_icf
+                                  i_package = p_facnac
+                                  i_request = request( i_object  = 'UIAD'
+                                                       i_name    = lv_new_id
+                                                       i_default = p_facnac ) ).
         SELECT SINGLE app_id FROM sui_tm_mm_app
           WHERE cat_id = @ls_app-catalog AND sem_obj = @ls_app-semantic_object AND sem_act = @ls_app-action
           INTO @DATA(lv_app_id).
@@ -1665,13 +1784,8 @@ CLASS lcl_deployer IMPLEMENTATION.
       RETURN.
     ENDIF.
     TRY.
-        DATA(lo_app) = cl_sui_tm_api_factory=>get_modifier_instance( ).
-        lo_app->clear_buffer( ).
-        lo_app->delete_app( VALUE #( app_id = lv_app_id ) ).
-        lo_app->write_to_database( iv_package                  = cl_sui_tm_api_factory=>get_package( iv_app_id = lv_app_id )
-                                   iv_transport                = request( i_object = 'UIAD' i_name = lv_app_id )
-                                   iv_transport_selection_mode = 'NO_TRANSPORT_SELECTION'
-                                   iv_do_data_base_commit      = abap_true ).
+        mi_launchpad->delete_app( i_app_id  = lv_app_id
+                                  i_request = request( i_object = 'UIAD' i_name = lv_app_id ) ).
         r = |Deleted UIAD { lv_app_id }, { lv_rec }|.
       CATCH cx_root INTO DATA(lx_app).
         r = fail( |ERROR: app { lv_app_id }: { exception_text( lx_app ) }| ).
@@ -1726,13 +1840,8 @@ CLASS lcl_deployer IMPLEMENTATION.
       RETURN.
     ENDIF.
     TRY.
-        DATA(lo_catalog) = cl_sui_tm_api_factory=>get_cat_modifier_instance( ).
-        lo_catalog->clear_buffer( ).
-        lo_catalog->delete_catalog( VALUE #( id = lv_catalog ) ).
-        lo_catalog->write_to_database( iv_package                  = cl_sui_tm_api_factory=>get_package( iv_cat_id = lv_catalog )
-                                       iv_transport                = request( i_object = 'UIAC' i_name = lv_catalog )
-                                       iv_transport_selection_mode = 'NO_TRANSPORT_SELECTION'
-                                       iv_do_data_base_commit      = abap_true ).
+        mi_launchpad->delete_catalog( i_catalog = lv_catalog
+                                      i_request = request( i_object = 'UIAC' i_name = lv_catalog ) ).
         r = |Deleted, { lv_rec }|.
       CATCH cx_root INTO DATA(lx_catalog).
         r = fail( |ERROR: catalog { lv_catalog }: { exception_text( lx_catalog ) }| ).
@@ -2548,14 +2657,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     ENDIF.
     DATA(lv_failed) = abap_false.
     IF lv_global = abap_true.
-      DATA lt_msg TYPE bapirettab.
-      FREE MEMORY ID '/UI2/INVALIDATE_GLOBAL_CACHES'.
-      SUBMIT /ui2/invalidate_global_caches WITH gv_test = abap_false
-                                           WITH gv_exe  = abap_true
-                                           EXPORTING LIST TO MEMORY AND RETURN.
-      CALL FUNCTION 'LIST_FREE_MEMORY'.
-      IMPORT msg = lt_msg FROM MEMORY ID '/UI2/INVALIDATE_GLOBAL_CACHES'.
-      FREE MEMORY ID '/UI2/INVALIDATE_GLOBAL_CACHES'.
+      DATA(lt_msg) = mi_launchpad->clear_global_caches( ).
       IF line_exists( lt_msg[ type = 'E' ] ).
         lv_global = abap_false.
         lv_failed = abap_true.
@@ -2563,19 +2665,13 @@ CLASS lcl_deployer IMPLEMENTATION.
     ENDIF.
     LOOP AT lt_user INTO DATA(lv_user).
       TRY.
-          CALL METHOD ('/UI2/CL_CACHE_MANAGER')=>('INVALIDATE_CACHE')
-            EXPORTING iv_all_users = abap_false iv_user = lv_user.
+          mi_launchpad->clear_user_cache( lv_user ).
         CATCH cx_root.
           lv_failed = abap_true.
       ENDTRY.
     ENDLOOP.
     TRY.
-        cl_bsp_server_side_cookie=>delete_server_cookie( name                  = `UI2_FLP_CACHEBUSTERTOKEN_UI5`
-                                                         application_name      = `FLP_HTTP_HANDLER`
-                                                         application_namespace = `/UI2`
-                                                         username              = `USER_INDEPENDENT`
-                                                         session_id            = `NONE` ).
-        COMMIT WORK.
+        mi_launchpad->delete_cache_token( ).
       CATCH cx_root.
         lv_failed = abap_true.
     ENDTRY.
@@ -2980,10 +3076,9 @@ CLASS lcl_deployer IMPLEMENTATION.
     ENDIF.
     DATA(lt_app_chips) = COND string_table( WHEN i_uninst = abap_true THEN app_chips( ) ).
     TRY.
-        DATA(lo_bcat) = NEW /ui2/cl_pb_api_catalog_pub( i_catalog_id = lv_page i_is_read_only = abap_false ).
+        mi_launchpad->open_bcat( lv_page ).
         IF lv_exists = abap_true.
-          lo_bcat->/ui2/if_pb_api_catalog_extend~get_chips_cust( IMPORTING et_chip        = lt_chip
-                                                                           et_langu_title = lt_title ).
+          mi_launchpad->read_bcat( IMPORTING et_chip = lt_chip et_title = lt_title ).
           " replaced: a title equal to the ID, and a copy of the English title in a language the
           " content has its own title for (the launchpad's fallback row)
           DATA(lv_english) = VALUE string( lt_content_title[ langu = 'E' ]-title OPTIONAL ).
@@ -3047,10 +3142,7 @@ CLASS lcl_deployer IMPLEMENTATION.
         IF i_test = abap_true.
           RETURN.
         ENDIF.
-        lo_bcat->/ui2/if_pb_api_catalog_extend~modify_cust( it_chip              = lt_chip
-                                                            it_langu_title       = lt_title
-                                                            iv_transport_enabled = abap_false ).
-        COMMIT WORK.
+        mi_launchpad->write_bcat( it_chip = lt_chip it_title = lt_title ).
         r = |Business catalog { p_bcat }{ COND string( WHEN lv_exists = abap_false THEN ` created` ) }: | &&
             |{ lv_added } reference(s) added, { lv_removed } removed| &&
             |{ COND string( WHEN lv_retitled > 0 THEN |, title from the technical catalog ({ lv_titles })| ) } - LOCAL in client { sy-mandt }, | &&
@@ -3095,8 +3187,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     CALL FUNCTION 'LIST_FREE_MEMORY'.
     " the launchpad caches the catalogs per user
     TRY.
-        CALL METHOD ('/UI2/CL_CACHE_MANAGER')=>('INVALIDATE_CACHE')
-          EXPORTING iv_all_users = abap_false iv_user = lv_user.
+        mi_launchpad->clear_user_cache( lv_user ).
       CATCH cx_root.
     ENDTRY.
 
@@ -3162,8 +3253,7 @@ CLASS lcl_deployer IMPLEMENTATION.
                         EXPORTING LIST TO MEMORY AND RETURN.
     CALL FUNCTION 'LIST_FREE_MEMORY'.
     TRY.
-        CALL METHOD ('/UI2/CL_CACHE_MANAGER')=>('INVALIDATE_CACHE')
-          EXPORTING iv_all_users = abap_false iv_user = lv_user.
+        mi_launchpad->clear_user_cache( lv_user ).
       CATCH cx_root.
     ENDTRY.
     SELECT SINGLE @abap_true FROM agr_users WHERE agr_name = @p_role AND uname = @lv_user
@@ -3232,9 +3322,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     CHECK sy-subrc = 0.
     TRY.
         GET TIME STAMP FIELD lv_start.
-        SUBMIT /ui5/app_index_calculate WITH p_all = abap_false WITH p_repo = lv_bsp
-          EXPORTING LIST TO MEMORY AND RETURN.
-        CALL FUNCTION 'LIST_FREE_MEMORY'.
+        mi_launchpad->calculate_app_index( lv_bsp ).
         SELECT SINGLE updated_on, ui5_rep_error FROM /ui5/appidx WHERE bsp_appl_name = @lv_bsp
           INTO @DATA(ls_index).
         IF sy-subrc <> 0 OR ls_index-updated_on < lv_start.
