@@ -318,6 +318,7 @@ INTERFACE lif_auth DEFERRED.
 INTERFACE lif_gui DEFERRED.
 INTERFACE lif_su24 DEFERRED.
 INTERFACE lif_launchpad DEFERRED.
+INTERFACE lif_role DEFERRED.
 
 
 CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
@@ -404,6 +405,7 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
     DATA mi_gui       TYPE REF TO lif_gui.
     DATA mi_su24      TYPE REF TO lif_su24.
     DATA mi_launchpad TYPE REF TO lif_launchpad.
+    DATA mi_role      TYPE REF TO lif_role.
     DATA ms_content TYPE ty_content.
     DATA mt_rows    TYPE tt_row.
     DATA mv_error   TYPE string.
@@ -626,6 +628,34 @@ INTERFACE lif_launchpad.
   METHODS clear_user_cache IMPORTING i_user TYPE xubname RAISING cx_static_check cx_dynamic_check.
   " token in the address of the UI5 resources: browsers load them again
   METHODS delete_cache_token RAISING cx_static_check cx_dynamic_check.
+ENDINTERFACE.
+
+
+" role (PFCG): the role, its menu, its profile, its users. What changes something ends with a commit
+INTERFACE lif_role.
+  TYPES tt_assignment TYPE STANDARD TABLE OF str_agrs WITH EMPTY KEY.
+  METHODS create IMPORTING i_role TYPE agr_name i_text TYPE csequence i_mark TYPE csequence i_request TYPE trkorr
+                 EXPORTING e_rc TYPE i et_return TYPE bapirettab.
+  METHODS delete IMPORTING i_role TYPE agr_name i_request TYPE trkorr EXPORTING e_rc TYPE i e_error TYPE char01.
+  METHODS generate IMPORTING i_role TYPE agr_name i_request TYPE trkorr EXPORTING e_rc TYPE i et_return TYPE bapirettab.
+  " the menu: open it (false: not changeable), change it, save it
+  METHODS open_menu IMPORTING i_role TYPE agr_name EXPORTING e_open TYPE abap_bool et_return TYPE bapirettab.
+  METHODS delete_node IMPORTING i_node TYPE csequence RETURNING VALUE(rt_return) TYPE bapirettab.
+  METHODS calculate_node IMPORTING i_node TYPE csequence RETURNING VALUE(rt_return) TYPE bapirettab.
+  METHODS add_catalog IMPORTING i_catalog TYPE csequence i_text TYPE csequence RETURNING VALUE(rt_return) TYPE bapirettab.
+  METHODS add_job IMPORTING is_job TYPE lcl_deployer=>ty_job RETURNING VALUE(rt_return) TYPE bapirettab.
+  METHODS record_menu IMPORTING i_request TYPE trkorr RETURNING VALUE(rt_return) TYPE bapirettab
+                      RAISING   cx_static_check cx_dynamic_check.
+  METHODS save_menu RETURNING VALUE(rt_return) TYPE bapirettab.
+  " the services PFCG calculates for a catalog node now (dark, read only)
+  METHODS calculate_services IMPORTING i_url TYPE agr_url
+                             EXPORTING e_rc TYPE i et_service TYPE usobhash_t et_return TYPE bapirettab.
+  METHODS assign IMPORTING it_assignment TYPE tt_assignment
+                 EXPORTING e_rc TYPE i e_unauthorized TYPE abap_bool e_locked TYPE abap_bool e_unknown TYPE abap_bool.
+  METHODS unassign IMPORTING it_assignment TYPE tt_assignment
+                   EXPORTING e_rc TYPE i e_unauthorized TYPE abap_bool e_locked TYPE abap_bool et_return TYPE bapirettab.
+  " user comparison for this role only (what PFUD does): profile into the user master
+  METHODS compare_users IMPORTING i_role TYPE agr_name.
 ENDINTERFACE.
 
 
@@ -887,12 +917,192 @@ CLASS lcl_launchpad IMPLEMENTATION.
 ENDCLASS.
 
 
+CLASS lcl_role DEFINITION FINAL.
+  PUBLIC SECTION.
+    INTERFACES lif_role.
+  PRIVATE SECTION.
+    DATA mo_menu TYPE REF TO cl_pfcg_menu_modify.
+ENDCLASS.
+CLASS lcl_role IMPLEMENTATION.
+  METHOD lif_role~create.
+    CALL FUNCTION 'PRGN_RFC_CREATE_AGR_MULTIPLE'
+      EXPORTING
+        activity_group      = i_role
+        activity_group_text = CONV agr_title( i_text )
+        comment_text_line_1 = CONV agr_title( i_mark )
+        no_dialog           = abap_true
+        request             = i_request
+      TABLES
+        return              = et_return
+      EXCEPTIONS
+        OTHERS              = 1.
+    e_rc = sy-subrc.
+    CHECK e_rc = 0.
+    COMMIT WORK.
+  ENDMETHOD.
+
+  METHOD lif_role~delete.
+    CALL FUNCTION 'PRGN_ACTIVITY_GROUP_DELETE'
+      EXPORTING
+        activity_group = i_role
+        show_dialog    = abap_false
+        request        = i_request
+      IMPORTING
+        error_flag     = e_error
+      EXCEPTIONS
+        OTHERS         = 1.
+    e_rc = sy-subrc.
+    COMMIT WORK.
+  ENDMETHOD.
+
+  METHOD lif_role~generate.
+    CALL FUNCTION 'PRGN_AUTO_GENERATE_PROFILE_NEW'
+      EXPORTING
+        activity_group              = i_role
+        no_dialog                   = abap_true
+        rebuild_auth_data           = 'M'
+        org_levels_with_star        = abap_false
+        fill_empty_fields_with_star = abap_false
+        generate_profile            = abap_true
+        request                     = i_request
+      TABLES
+        return                      = et_return
+      EXCEPTIONS
+        OTHERS                      = 1.
+    e_rc = sy-subrc.
+    COMMIT WORK.
+  ENDMETHOD.
+
+  METHOD lif_role~open_menu.
+    CLEAR mo_menu.
+    cl_pfcg_menu_modify=>retrieve_for_update( EXPORTING iv_role   = i_role
+                                              IMPORTING er_role   = mo_menu
+                                                        et_return = et_return ).
+    e_open = xsdbool( mo_menu IS BOUND ).
+  ENDMETHOD.
+
+  METHOD lif_role~delete_node.
+    mo_menu->menu_delete_node( EXPORTING iv_object_id = CONV #( i_node )
+                               IMPORTING et_return    = rt_return ).
+  ENDMETHOD.
+
+  METHOD lif_role~calculate_node.
+    mo_menu->update_appl_for_group( EXPORTING iv_object_id      = CONV #( i_node )
+                                              iv_calculate_apps = abap_true
+                                    IMPORTING et_return         = rt_return ).
+  ENDMETHOD.
+
+  METHOD lif_role~add_catalog.
+    mo_menu->menu_add_application_group(
+      EXPORTING iv_node_text      = CONV #( i_text )
+                iv_url_type       = 'CAT_PROVIDER'
+                iv_url            = CONV #( |X-SAP-UI2-CATALOGPAGE:{ i_catalog }?AUTH_DEFAULTS=X&DEST_FES=| )
+                iv_calculate_apps = abap_true
+      IMPORTING et_return         = rt_return ).
+  ENDMETHOD.
+
+  METHOD lif_role~add_job.
+    " as application of the menu (TADIR service R3TR SAJC): PFCG adds S_START and the SU24 values in
+    " the merge. One by one: MENU_ADD_SERVICE_LIST has no code (checked on 2023)
+    mo_menu->menu_add_service(
+      EXPORTING iv_first_node_in_folder = space
+                iv_node_text            = CONV #( |Application job { is_job-name }| )
+                is_service              = VALUE #( name = is_job-hash type = 'HT' pgmid = 'R3TR'
+                                                   object = 'SAJC' obj_name = is_job-name )
+      IMPORTING et_return               = rt_return ).
+  ENDMETHOD.
+
+  METHOD lif_role~record_menu.
+    DATA(lv_request) = i_request.
+    mo_menu->role_add_to_request( EXPORTING iv_no_dialog = abap_true
+                                  IMPORTING et_return    = rt_return
+                                  CHANGING  cv_request   = lv_request ).
+  ENDMETHOD.
+
+  METHOD lif_role~save_menu.
+    cl_pfcg_menu_modify=>save( IMPORTING et_return = rt_return ).
+    COMMIT WORK.
+  ENDMETHOD.
+
+  METHOD lif_role~calculate_services.
+    " the function CL_PFCG_MENU_MODIFY calls
+    CALL FUNCTION 'PRGN_START_APP_GROUP_DETAIL'
+      EXPORTING
+        iv_url_type = 'CAT_PROVIDER'
+        iv_url      = i_url
+        iv_mode     = 'D'
+      IMPORTING
+        et_appl     = et_service
+        et_return   = et_return
+      EXCEPTIONS
+        OTHERS      = 1.
+    e_rc = sy-subrc.
+  ENDMETHOD.
+
+  METHOD lif_role~assign.
+    DATA(lt_add) = it_assignment.
+    DATA lt_unauthorized TYPE lif_role=>tt_assignment.
+    DATA lt_enqueued     TYPE lif_role=>tt_assignment.
+    DATA lt_not_existing TYPE lif_role=>tt_assignment.
+    CALL FUNCTION 'PRGN_RFC_ADD_USERS'
+      EXPORTING
+        show_error_messages       = abap_false
+      TABLES
+        add_users_to_actgroups    = lt_add
+        not_authorized            = lt_unauthorized
+        enqueued                  = lt_enqueued
+        not_existing              = lt_not_existing
+      EXCEPTIONS
+        central_user_maint_active = 1
+        OTHERS                    = 2.
+    e_rc = sy-subrc.
+    COMMIT WORK.
+    e_unauthorized = xsdbool( lt_unauthorized IS NOT INITIAL ).
+    e_locked       = xsdbool( lt_enqueued IS NOT INITIAL ).
+    e_unknown      = xsdbool( lt_not_existing IS NOT INITIAL ).
+  ENDMETHOD.
+
+  METHOD lif_role~unassign.
+    DATA(lt_delete) = it_assignment.
+    DATA lt_unauthorized TYPE lif_role=>tt_assignment.
+    DATA lt_enqueued     TYPE lif_role=>tt_assignment.
+    DATA lt_not_existing TYPE lif_role=>tt_assignment.
+    CALL FUNCTION 'PRGN_USER_ASSIGNMENT_CHANGE'
+      EXPORTING
+        show_error_messages         = abap_false
+      TABLES
+        delete_users_from_actgroups = lt_delete
+        not_authorized              = lt_unauthorized
+        enqueued                    = lt_enqueued
+        not_existing                = lt_not_existing
+        it_bapiret2                 = et_return
+      EXCEPTIONS
+        OTHERS                      = 1.
+    e_rc = sy-subrc.
+    COMMIT WORK.
+    e_unauthorized = xsdbool( lt_unauthorized IS NOT INITIAL ).
+    e_locked       = xsdbool( lt_enqueued IS NOT INITIAL ).
+  ENDMETHOD.
+
+  METHOD lif_role~compare_users.
+    SUBMIT rhautupd_new WITH s_agr    = i_role
+                        WITH sr_prof  = abap_true
+                        WITH sr_comp  = abap_true
+                        WITH hr_mode  = abap_false
+                        WITH show_err = abap_false
+                        EXPORTING LIST TO MEMORY AND RETURN.
+    CALL FUNCTION 'LIST_FREE_MEMORY'.
+  ENDMETHOD.
+ENDCLASS.
+
+
 CLASS lcl_deployer IMPLEMENTATION.
   METHOD constructor.
     mi_auth      = NEW lcl_auth( ).
     mi_gui       = NEW lcl_gui( ).
     mi_su24      = NEW lcl_su24( ).
     mi_launchpad = NEW lcl_launchpad( ).
+    mi_role      = NEW lcl_role( ).
   ENDMETHOD.
 
 
@@ -2132,19 +2342,9 @@ CLASS lcl_deployer IMPLEMENTATION.
     LOOP AT menu_nodes( menu_catalogs( ) ) INTO DATA(lv_node).
       DATA(lv_id) = CONV agr_hier-object_id( lv_node ).
       SELECT SINGLE url FROM agr_buffi WHERE agr_name = @p_role AND object_id = @lv_id INTO @DATA(lv_url).
-      DATA lt_appl   TYPE usobhash_t.
-      DATA lt_return TYPE bapirettab.
-      CALL FUNCTION 'PRGN_START_APP_GROUP_DETAIL'
-        EXPORTING
-          iv_url_type = 'CAT_PROVIDER'
-          iv_url      = lv_url
-          iv_mode     = 'D'
-        IMPORTING
-          et_appl     = lt_appl
-          et_return   = lt_return
-        EXCEPTIONS
-          OTHERS      = 1.
-      IF sy-subrc <> 0 OR line_exists( lt_return[ type = 'E' ] ).
+      mi_role->calculate_services( EXPORTING i_url = lv_url
+                                   IMPORTING e_rc = DATA(lv_rc) et_service = DATA(lt_appl) et_return = DATA(lt_return) ).
+      IF lv_rc <> 0 OR line_exists( lt_return[ type = 'E' ] ).
         r = `(services not calculable)`.   " create_role reports the error
         RETURN.
       ENDIF.
@@ -2750,22 +2950,12 @@ CLASS lcl_deployer IMPLEMENTATION.
                                    THEN |Application jobs: { job_names( content_jobs( ) ) }|
                                    ELSE |Launchpad apps: { concat_lines_of( table = VALUE string_table(
                                           FOR ls_c IN ms_content-catalogs ( ls_c-id ) ) sep = `, ` ) }| ).
-      CALL FUNCTION 'PRGN_RFC_CREATE_AGR_MULTIPLE'
-        EXPORTING
-          activity_group      = p_role
-          activity_group_text = CONV agr_title( lv_text )
-          comment_text_line_1 = c_role_mark
-          no_dialog           = abap_true
-          request             = p_rltrk
-        TABLES
-          return              = lt_return
-        EXCEPTIONS
-          OTHERS              = 1.
-      IF sy-subrc <> 0.
-        r = fail( |ERROR: role not created ({ sy-subrc }){ return_errors( lt_return ) }| ).
+      mi_role->create( EXPORTING i_role = p_role i_text = lv_text i_mark = c_role_mark i_request = p_rltrk
+                       IMPORTING e_rc = DATA(lv_create_rc) et_return = lt_return ).
+      IF lv_create_rc <> 0.
+        r = fail( |ERROR: role not created ({ lv_create_rc }){ return_errors( lt_return ) }| ).
         RETURN.
       ENDIF.
-      COMMIT WORK.
     ENDIF.
 
     " PFCG takes the services of a catalog from the UI5 application index: after a new deployment
@@ -2786,36 +2976,27 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA(lt_nodes) = menu_nodes( menu_catalogs( ) ).
     IF lt_missing IS NOT INITIAL OR lt_nodes IS NOT INITIAL OR lt_dupes IS NOT INITIAL OR lt_jobs IS NOT INITIAL
     OR lt_dead IS NOT INITIAL.
-      cl_pfcg_menu_modify=>retrieve_for_update( EXPORTING iv_role   = p_role
-                                                IMPORTING er_role   = DATA(lo_menu)
-                                                          et_return = lt_return ).
-      IF lo_menu IS NOT BOUND.
+      mi_role->open_menu( EXPORTING i_role = p_role IMPORTING e_open = DATA(lv_open) et_return = lt_return ).
+      IF lv_open = abap_false.
         r = fail( |ERROR: role menu not changeable{ return_errors( lt_return ) }| ).
         RETURN.
       ENDIF.
       " technical catalog nodes next to P_BCAT go first: PFCG lists a service once per role, so the
       " business catalog node gets the services when it is calculated afterwards
       LOOP AT lt_dupes INTO DATA(lv_dupe).
-        lo_menu->menu_delete_node( EXPORTING iv_object_id = CONV #( lv_dupe )
-                                   IMPORTING et_return    = DATA(lt_delete) ).
-        APPEND LINES OF VALUE bapirettab( FOR ls_d IN lt_delete WHERE ( type = 'E' OR type = 'A' ) ( ls_d ) )
+        APPEND LINES OF VALUE bapirettab( FOR ls_d IN mi_role->delete_node( lv_dupe ) WHERE ( type = 'E' OR type = 'A' ) ( ls_d ) )
           TO lt_return.
       ENDLOOP.
       " job catalogs deleted meanwhile
       LOOP AT lt_dead INTO DATA(ls_dead).
         LOOP AT own_nodes( ls_dead-hash ) INTO DATA(lv_dead_node).
-          lo_menu->menu_delete_node( EXPORTING iv_object_id = CONV #( lv_dead_node )
-                                     IMPORTING et_return    = lt_delete ).
-          APPEND LINES OF VALUE bapirettab( FOR ls_dd IN lt_delete WHERE ( type = 'E' OR type = 'A' ) ( ls_dd ) )
+          APPEND LINES OF VALUE bapirettab( FOR ls_dd IN mi_role->delete_node( lv_dead_node ) WHERE ( type = 'E' OR type = 'A' ) ( ls_dd ) )
             TO lt_return.
         ENDLOOP.
       ENDLOOP.
       LOOP AT lt_nodes INTO DATA(lv_node).
-        lo_menu->update_appl_for_group( EXPORTING iv_object_id      = CONV #( lv_node )
-                                                  iv_calculate_apps = abap_true
-                                        IMPORTING et_return         = DATA(lt_update) ).
         " "data not changed" (S#302) is fine; errors are reported below
-        APPEND LINES OF VALUE bapirettab( FOR ls_u IN lt_update WHERE ( type = 'E' OR type = 'A' ) ( ls_u ) )
+        APPEND LINES OF VALUE bapirettab( FOR ls_u IN mi_role->calculate_node( lv_node ) WHERE ( type = 'E' OR type = 'A' ) ( ls_u ) )
           TO lt_return.
       ENDLOOP.
       LOOP AT lt_missing INTO DATA(lv_catalog).
@@ -2826,39 +3007,19 @@ CLASS lcl_deployer IMPLEMENTATION.
         DATA(lv_node_text) = VALUE #( ms_content-catalogs[ id = lv_title_of ]-titles[ langu = sy-langu ]-title
                                       DEFAULT VALUE #( ms_content-catalogs[ id = lv_title_of ]-titles[ langu = 'E' ]-title
                                                        DEFAULT lv_catalog ) ).
-        lo_menu->menu_add_application_group(
-          EXPORTING iv_node_text      = CONV #( lv_node_text )
-                    iv_url_type       = 'CAT_PROVIDER'
-                    iv_url            = CONV #( |X-SAP-UI2-CATALOGPAGE:{ lv_catalog }?AUTH_DEFAULTS=X&DEST_FES=| )
-                    iv_calculate_apps = abap_true
-          IMPORTING et_return         = DATA(lt_add) ).
-        APPEND LINES OF lt_add TO lt_return.
+        APPEND LINES OF mi_role->add_catalog( i_catalog = lv_catalog i_text = lv_node_text ) TO lt_return.
       ENDLOOP.
-      " job catalogs as applications of the menu (TADIR service R3TR SAJC): PFCG adds S_START and the
-      " SU24 values in the merge. One by one: MENU_ADD_SERVICE_LIST has no code (checked on 2023)
       LOOP AT lt_jobs INTO DATA(ls_job).
-        lo_menu->menu_add_service(
-          EXPORTING iv_first_node_in_folder = space
-                    iv_node_text            = CONV #( |Application job { ls_job-name }| )
-                    is_service              = VALUE #( name = ls_job-hash type = 'HT' pgmid = 'R3TR'
-                                                       object = 'SAJC' obj_name = ls_job-name )
-          IMPORTING et_return               = DATA(lt_add_job) ).
-        APPEND LINES OF lt_add_job TO lt_return.
+        APPEND LINES OF mi_role->add_job( ls_job ) TO lt_return.
       ENDLOOP.
       IF p_rltrk IS NOT INITIAL.
-        DATA(lv_request) = p_rltrk.
         TRY.
-            lo_menu->role_add_to_request( EXPORTING iv_no_dialog = abap_true
-                                          IMPORTING et_return    = DATA(lt_request)
-                                          CHANGING  cv_request   = lv_request ).
-            APPEND LINES OF lt_request TO lt_return.
+            APPEND LINES OF mi_role->record_menu( p_rltrk ) TO lt_return.
           CATCH cx_root INTO DATA(lx_request).
             APPEND VALUE #( type = 'E' message = lx_request->get_text( ) ) TO lt_return.
         ENDTRY.
       ENDIF.
-      cl_pfcg_menu_modify=>save( IMPORTING et_return = DATA(lt_save) ).
-      APPEND LINES OF lt_save TO lt_return.
-      COMMIT WORK.
+      APPEND LINES OF mi_role->save_menu( ) TO lt_return.
     ENDIF.
 
     DATA(lt_dropped) = standard_values( ).
@@ -2914,21 +3075,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     " authorizations from the menu (SU24 default values of the services) merged with the existing
     " ones - values maintained in PFCG stay. No * anywhere: a field without a default value stays
     " open for the role administration (e.g. which processes). Profile generated.
-    CALL FUNCTION 'PRGN_AUTO_GENERATE_PROFILE_NEW'
-      EXPORTING
-        activity_group              = p_role
-        no_dialog                   = abap_true
-        rebuild_auth_data           = 'M'
-        org_levels_with_star        = abap_false
-        fill_empty_fields_with_star = abap_false
-        generate_profile            = abap_true
-        request                     = p_rltrk
-      TABLES
-        return                      = et_return
-      EXCEPTIONS
-        OTHERS                      = 1.
-    e_rc = sy-subrc.
-    COMMIT WORK.
+    mi_role->generate( EXPORTING i_role = p_role i_request = p_rltrk IMPORTING e_rc = e_rc et_return = et_return ).
   ENDMETHOD.
 
 
@@ -2950,40 +3097,27 @@ CLASS lcl_deployer IMPLEMENTATION.
       RETURN.
     ENDIF.
     DATA lt_return TYPE bapirettab.
-    cl_pfcg_menu_modify=>retrieve_for_update( EXPORTING iv_role   = p_role
-                                              IMPORTING er_role   = DATA(lo_menu)
-                                                        et_return = lt_return ).
-    IF lo_menu IS NOT BOUND.
+    mi_role->open_menu( EXPORTING i_role = p_role IMPORTING e_open = DATA(lv_open) et_return = lt_return ).
+    IF lv_open = abap_false.
       r = fail( |ERROR: role menu not changeable{ return_errors( lt_return ) }| ).
       RETURN.
     ENDIF.
     APPEND LINES OF lt_job_nodes TO lt_nodes.
     LOOP AT lt_nodes INTO DATA(lv_node).
-      lo_menu->menu_delete_node( EXPORTING iv_object_id = CONV #( lv_node )
-                                 IMPORTING et_return    = DATA(lt_delete) ).
-      APPEND LINES OF lt_delete TO lt_return.
+      APPEND LINES OF mi_role->delete_node( lv_node ) TO lt_return.
     ENDLOOP.
     LOOP AT lt_calculate INTO DATA(lv_calculate).
-      lo_menu->update_appl_for_group( EXPORTING iv_object_id      = CONV #( lv_calculate )
-                                                iv_calculate_apps = abap_true
-                                      IMPORTING et_return         = DATA(lt_update) ).
-      APPEND LINES OF VALUE bapirettab( FOR ls_u IN lt_update WHERE ( type = 'E' OR type = 'A' ) ( ls_u ) )
+      APPEND LINES OF VALUE bapirettab( FOR ls_u IN mi_role->calculate_node( lv_calculate ) WHERE ( type = 'E' OR type = 'A' ) ( ls_u ) )
         TO lt_return.
     ENDLOOP.
     IF p_rltrk IS NOT INITIAL.
-      DATA(lv_request) = p_rltrk.
       TRY.
-          lo_menu->role_add_to_request( EXPORTING iv_no_dialog = abap_true
-                                        IMPORTING et_return    = DATA(lt_request)
-                                        CHANGING  cv_request   = lv_request ).
-          APPEND LINES OF lt_request TO lt_return.
+          APPEND LINES OF mi_role->record_menu( p_rltrk ) TO lt_return.
         CATCH cx_root INTO DATA(lx_request).
           APPEND VALUE #( type = 'E' message = lx_request->get_text( ) ) TO lt_return.
       ENDTRY.
     ENDIF.
-    cl_pfcg_menu_modify=>save( IMPORTING et_return = DATA(lt_save) ).
-    APPEND LINES OF lt_save TO lt_return.
-    COMMIT WORK.
+    APPEND LINES OF mi_role->save_menu( ) TO lt_return.
     generate_role( IMPORTING e_rc = DATA(lv_generate_rc) et_return = DATA(lt_generate) ).
     APPEND LINES OF lt_generate TO lt_return.
     " services the business catalog no longer has must not stay in the role
@@ -3008,18 +3142,7 @@ CLASS lcl_deployer IMPLEMENTATION.
       r = |Delete role { p_role } incl. user assignments and profile (PFCG API){ lv_record }|.
       RETURN.
     ENDIF.
-    DATA lv_error TYPE c LENGTH 1.
-    CALL FUNCTION 'PRGN_ACTIVITY_GROUP_DELETE'
-      EXPORTING
-        activity_group = p_role
-        show_dialog    = abap_false
-        request        = p_rltrk
-      IMPORTING
-        error_flag     = lv_error
-      EXCEPTIONS
-        OTHERS         = 1.
-    DATA(lv_rc) = sy-subrc.
-    COMMIT WORK.
+    mi_role->delete( EXPORTING i_role = p_role i_request = p_rltrk IMPORTING e_rc = DATA(lv_rc) e_error = DATA(lv_error) ).
     r = COND #( WHEN role_exists( ) = abap_false AND lv_rc = 0 AND lv_error IS INITIAL
                   THEN |Role { p_role } deleted{ role_rec( abap_false ) }|
                 ELSE fail( |ERROR: role { p_role } not deleted (rc { lv_rc }, flag { lv_error })| ) ).
@@ -3159,32 +3282,13 @@ CLASS lcl_deployer IMPLEMENTATION.
       r = |Add role { p_role } to user { lv_user } (valid from today, other roles stay), user comparison|.
       RETURN.
     ENDIF.
-    DATA lt_add          TYPE STANDARD TABLE OF str_agrs.
-    DATA lt_unauthorized TYPE STANDARD TABLE OF str_agrs.
-    DATA lt_enqueued     TYPE STANDARD TABLE OF str_agrs.
-    DATA lt_not_existing TYPE STANDARD TABLE OF str_agrs.
-    lt_add = VALUE #( ( agr_name = p_role uname = lv_user from_dat = sy-datum to_dat = '99991231' ) ).
-    CALL FUNCTION 'PRGN_RFC_ADD_USERS'
-      EXPORTING
-        show_error_messages       = abap_false
-      TABLES
-        add_users_to_actgroups    = lt_add
-        not_authorized            = lt_unauthorized
-        enqueued                  = lt_enqueued
-        not_existing              = lt_not_existing
-      EXCEPTIONS
-        central_user_maint_active = 1
-        OTHERS                    = 2.
-    DATA(lv_rc) = sy-subrc.
-    COMMIT WORK.
-    " user comparison for this role only (what PFUD does): profile into the user master
-    SUBMIT rhautupd_new WITH s_agr    = p_role
-                        WITH sr_prof  = abap_true
-                        WITH sr_comp  = abap_true
-                        WITH hr_mode  = abap_false
-                        WITH show_err = abap_false
-                        EXPORTING LIST TO MEMORY AND RETURN.
-    CALL FUNCTION 'LIST_FREE_MEMORY'.
+    mi_role->assign( EXPORTING it_assignment  = VALUE #( ( agr_name = p_role uname = lv_user from_dat = sy-datum
+                                                           to_dat = '99991231' ) )
+                     IMPORTING e_rc           = DATA(lv_rc)
+                               e_unauthorized = DATA(lv_unauthorized)
+                               e_locked       = DATA(lv_locked)
+                               e_unknown      = DATA(lv_unknown) ).
+    mi_role->compare_users( p_role ).
     " the launchpad caches the catalogs per user
     TRY.
         mi_launchpad->clear_user_cache( lv_user ).
@@ -3204,9 +3308,9 @@ CLASS lcl_deployer IMPLEMENTATION.
                 WHEN lv_assigned = abap_true
                   THEN fail( |ERROR: role assigned, but profile { lv_profile } not in the user master (run PFUD)| )
                 WHEN lv_rc = 1 THEN fail( `ERROR: central user administration active - assign in the CUA` )
-                WHEN lt_unauthorized IS NOT INITIAL THEN fail( `ERROR: no authorization to assign the role` )
-                WHEN lt_enqueued IS NOT INITIAL THEN fail( `ERROR: user or role locked` )
-                WHEN lt_not_existing IS NOT INITIAL THEN fail( `ERROR: user or role does not exist` )
+                WHEN lv_unauthorized = abap_true THEN fail( `ERROR: no authorization to assign the role` )
+                WHEN lv_locked = abap_true THEN fail( `ERROR: user or role locked` )
+                WHEN lv_unknown = abap_true THEN fail( `ERROR: user or role does not exist` )
                 ELSE fail( |ERROR: not assigned, no reason returned (rc { lv_rc }) - probably S_USER_SAS | &&
                            |activity 22 for { p_role }: see transaction SU53| ) ).
   ENDMETHOD.
@@ -3220,11 +3324,7 @@ CLASS lcl_deployer IMPLEMENTATION.
       r = |Remove role { p_role } from user { lv_user } (other roles stay), user comparison, clear launchpad cache|.
       RETURN.
     ENDIF.
-    DATA lt_delete       TYPE STANDARD TABLE OF str_agrs.
-    DATA lt_unauthorized TYPE STANDARD TABLE OF str_agrs.
-    DATA lt_enqueued     TYPE STANDARD TABLE OF str_agrs.
-    DATA lt_not_existing TYPE STANDARD TABLE OF str_agrs.
-    DATA lt_return       TYPE STANDARD TABLE OF bapiret2.
+    DATA lt_delete TYPE lif_role=>tt_assignment.
     SELECT agr_name, uname, from_dat, to_dat FROM agr_users
       WHERE agr_name = @p_role AND uname = @lv_user
       INTO CORRESPONDING FIELDS OF TABLE @lt_delete.
@@ -3232,26 +3332,12 @@ CLASS lcl_deployer IMPLEMENTATION.
       r = `Not assigned (nothing to do)`.
       RETURN.
     ENDIF.
-    CALL FUNCTION 'PRGN_USER_ASSIGNMENT_CHANGE'
-      EXPORTING
-        show_error_messages = abap_false
-      TABLES
-        delete_users_from_actgroups = lt_delete
-        not_authorized              = lt_unauthorized
-        enqueued                    = lt_enqueued
-        not_existing                = lt_not_existing
-        it_bapiret2                 = lt_return
-      EXCEPTIONS
-        OTHERS                      = 1.
-    DATA(lv_rc) = sy-subrc.
-    COMMIT WORK.
-    SUBMIT rhautupd_new WITH s_agr    = p_role
-                        WITH sr_prof  = abap_true
-                        WITH sr_comp  = abap_true
-                        WITH hr_mode  = abap_false
-                        WITH show_err = abap_false
-                        EXPORTING LIST TO MEMORY AND RETURN.
-    CALL FUNCTION 'LIST_FREE_MEMORY'.
+    mi_role->unassign( EXPORTING it_assignment  = lt_delete
+                       IMPORTING e_rc           = DATA(lv_rc)
+                                 e_unauthorized = DATA(lv_unauthorized)
+                                 e_locked       = DATA(lv_locked)
+                                 et_return      = DATA(lt_return) ).
+    mi_role->compare_users( p_role ).
     TRY.
         mi_launchpad->clear_user_cache( lv_user ).
       CATCH cx_root.
@@ -3259,9 +3345,9 @@ CLASS lcl_deployer IMPLEMENTATION.
     SELECT SINGLE @abap_true FROM agr_users WHERE agr_name = @p_role AND uname = @lv_user
       INTO @DATA(lv_still).
     r = COND #( WHEN lv_still = abap_false AND lv_rc = 0 THEN |Role { p_role } removed from { lv_user }|
-                WHEN lt_unauthorized IS NOT INITIAL THEN fail( `ERROR: no authorization to change the assignment` )
-                WHEN lt_enqueued IS NOT INITIAL THEN fail( `ERROR: user or role locked` )
-                ELSE fail( |ERROR: assignment not removed (rc { lv_rc }){ return_errors( CONV #( lt_return ) ) }| ) ).
+                WHEN lv_unauthorized = abap_true THEN fail( `ERROR: no authorization to change the assignment` )
+                WHEN lv_locked = abap_true THEN fail( `ERROR: user or role locked` )
+                ELSE fail( |ERROR: assignment not removed (rc { lv_rc }){ return_errors( lt_return ) }| ) ).
   ENDMETHOD.
 
 
