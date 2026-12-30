@@ -405,7 +405,7 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
     METHODS lock_steps IMPORTING i_dialog TYPE abap_bool.
     CLASS-METHODS lock_field CHANGING cs_screen TYPE screen.
     CLASS-METHODS input_error RETURNING VALUE(r) TYPE string.
-    " columns of the list; one without width is as wide as its texts
+    " columns of the list; one without width takes the width ALV gives its texts
     TYPES: BEGIN OF ty_column,
              name   TYPE lvc_fname,
              title  TYPE string,
@@ -430,7 +430,15 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
     DATA mv_error   TYPE string.
     DATA mv_failed  TYPE abap_bool.   " an action of the running EXECUTE( ) failed (set by FAIL( ))
     DATA mv_step    TYPE c LENGTH 3.  " the running step (field STEP of its findings)
+    CONSTANTS: BEGIN OF c_status,
+                 planned TYPE string VALUE `Planned`,   " test run: would run
+                 done    TYPE string VALUE `Done`,
+                 failed  TYPE string VALUE `Error`,
+                 warning TYPE string VALUE `Warning`,   " something is missing until the user acts
+                 info    TYPE string VALUE `Info`,
+               END OF c_status.
     TYPES: BEGIN OF ty_out,
+             status   TYPE c LENGTH 30,          " icon and text
              category TYPE c LENGTH 14,
              object   TYPE trobjtype,
              obj_name TYPE sobj_name,
@@ -438,10 +446,16 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
              action   TYPE string,
              result   TYPE string,
              explain  TYPE string,
-             celltype TYPE salv_t_int4_column, " cells to click
+             celltype TYPE salv_t_int4_column,   " cells to click
+             t_color  TYPE lvc_t_scol,
            END OF ty_out.
     DATA mt_out TYPE STANDARD TABLE OF ty_out WITH EMPTY KEY. " rows of the list (sorted by the user)
 
+    CLASS-METHODS status_of IMPORTING is_row TYPE ty_row RETURNING VALUE(r) TYPE string.
+    " what the run did, in one sentence of up to 70 characters
+    METHODS headline RETURNING VALUE(r) TYPE string.
+    " texts name the fields as the screen does, not as parameters
+    CLASS-METHODS with_labels IMPORTING i_text TYPE csequence RETURNING VALUE(r) TYPE string.
     METHODS list_columns IMPORTING i_background TYPE abap_bool RETURNING VALUE(rt) TYPE tt_column.
     " the texts of one row as HTML
     METHODS details IMPORTING is_out TYPE ty_out RETURNING VALUE(r) TYPE string.
@@ -604,6 +618,7 @@ ENDINTERFACE.
 " SAP GUI
 INTERFACE lif_gui.
   METHODS show_list IMPORTING io_deployer TYPE REF TO lcl_deployer it_column TYPE lcl_deployer=>tt_column
+                              i_title     TYPE csequence
                     CHANGING  ct_list     TYPE STANDARD TABLE.
   " the texts of one row, below the list
   METHODS show_details IMPORTING i_html TYPE string.
@@ -771,6 +786,7 @@ CLASS lcl_gui DEFINITION FINAL.
     DATA mo_deployer TYPE REF TO lcl_deployer.
     DATA mt_column   TYPE lcl_deployer=>tt_column.
     DATA mr_list     TYPE REF TO data.
+    DATA mv_title    TYPE string.
     DATA mo_dock     TYPE REF TO cl_gui_docking_container.
     DATA mo_html     TYPE REF TO cl_gui_html_viewer.
     DATA mo_salv     TYPE REF TO cl_salv_table.
@@ -782,6 +798,8 @@ CLASS lcl_gui IMPLEMENTATION.
     mo_deployer = io_deployer.
     mt_column   = it_column.
     mr_list     = REF #( ct_list ).
+    mv_title    = i_title.
+    t_list      = i_title.
     IF sy-batch = abap_true.
       build_list( ).
       RETURN.
@@ -833,15 +851,17 @@ CLASS lcl_gui IMPLEMENTATION.
           cl_salv_table=>factory( IMPORTING r_salv_table = mo_salv CHANGING t_table = <lt_list> ).
         ENDIF.
         DATA(lo_columns) = mo_salv->get_columns( ).
-        IF io_parent IS BOUND.
-          lo_columns->set_cell_type_column( 'CELLTYPE' ).
-        ENDIF.
+        lo_columns->set_cell_type_column( 'CELLTYPE' ).
+        lo_columns->set_color_column( 'T_COLOR' ).
         LOOP AT mt_column INTO DATA(ls_column).
           DATA(lo_column) = lo_columns->get_column( ls_column-name ).
           lo_column->set_short_text( CONV #( ls_column-title ) ).
           lo_column->set_medium_text( CONV #( ls_column-title ) ).
           lo_column->set_long_text( CONV #( ls_column-title ) ).
           lo_column->set_visible( xsdbool( ls_column-hidden = abap_false ) ).
+          IF ls_column-name = 'STATUS'.
+            CAST cl_salv_column_table( lo_column )->set_icon( xsdbool( io_parent IS BOUND ) ).
+          ENDIF.
           IF ls_column-width > 0.
             lo_column->set_output_length( CONV #( ls_column-width ) ).
           ELSE.
@@ -849,6 +869,7 @@ CLASS lcl_gui IMPLEMENTATION.
           ENDIF.
         ENDLOOP.
         mo_salv->get_functions( )->set_all( abap_true ).
+        mo_salv->get_display_settings( )->set_list_header( CONV #( mv_title ) ).
         SET HANDLER mo_deployer->on_double_click FOR mo_salv->get_event( ).
         SET HANDLER mo_deployer->on_link_click FOR mo_salv->get_event( ).
         mo_salv->display( ).
@@ -3910,36 +3931,118 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD display.
-    mt_out = VALUE #( FOR ls_row IN mt_rows ( category = ls_row-category object = ls_row-object
-                                              obj_name = ls_row-obj_name info = ls_row-info
-                                              action = ls_row-action result = ls_row-result
-                                              explain = explain( ls_row-category ) ) ).
+    mt_out = VALUE #( FOR ls_row IN mt_rows ( status = status_of( ls_row ) category = ls_row-category
+                                              object = ls_row-object obj_name = with_labels( ls_row-obj_name )
+                                              info = with_labels( ls_row-info )
+                                              action = COND #( WHEN ls_row-category = 'LP_CACHE'
+                                                               THEN `Clear the launchpad caches`
+                                                               ELSE with_labels( ls_row-action ) )
+                                              result = with_labels( ls_row-result )
+                                              explain = with_labels( explain( ls_row-category ) ) ) ).
     IF mt_out IS INITIAL.
-      APPEND VALUE #( category = 'OK' info = `Nothing to do: the content exists` ) TO mt_out.
+      APPEND VALUE #( status = c_status-done category = 'OK'
+                      info   = COND #( WHEN p_uninst = abap_true THEN `Nothing to do: the content does not exist`
+                                       ELSE `Nothing to do: the content exists` ) ) TO mt_out.
     ENDIF.
-    " a click shows the texts below, on the object name of a SU24 finding it opens SU24
     LOOP AT mt_out ASSIGNING FIELD-SYMBOL(<ls_out>).
+      " a click shows the texts below, on the object name of a SU24 finding it opens SU24
       <ls_out>-celltype = VALUE #( ( columnname = 'CATEGORY' value = if_salv_c_cell_type=>hotspot )
                                    ( columnname = 'INFO'     value = if_salv_c_cell_type=>hotspot ) ).
       IF <ls_out>-category CP 'SU24_*' AND <ls_out>-category <> 'SU24_WAITING'.
         APPEND VALUE #( columnname = 'OBJ_NAME' value = if_salv_c_cell_type=>hotspot ) TO <ls_out>-celltype.
       ENDIF.
+      CHECK sy-batch = abap_false.    " a spool shows no icons
+      <ls_out>-t_color = VALUE #( ( fname = 'STATUS'
+                                    color = VALUE #( col = SWITCH #( <ls_out>-status
+                                                             WHEN c_status-done    THEN col_positive
+                                                             WHEN c_status-failed  THEN col_negative
+                                                             WHEN c_status-warning THEN col_total
+                                                             ELSE col_normal ) ) ) ).
+      <ls_out>-status = SWITCH string( <ls_out>-status
+                          WHEN c_status-planned THEN `@0Y@`
+                          WHEN c_status-done    THEN `@5B@`
+                          WHEN c_status-failed  THEN `@5C@`
+                          WHEN c_status-warning THEN `@AH@`
+                          ELSE `@0S@` ) && | { <ls_out>-status }|.
     ENDLOOP.
-    t_list = COND #( WHEN p_test = abap_true THEN `Result of the test run` ELSE `Result of the run` ).
-    mi_gui->show_list( EXPORTING io_deployer = me it_column = list_columns( sy-batch ) CHANGING ct_list = mt_out ).
+    mi_gui->show_list( EXPORTING io_deployer = me it_column = list_columns( sy-batch ) i_title = headline( )
+                       CHANGING  ct_list     = mt_out ).
+  ENDMETHOD.
+
+
+  METHOD status_of.
+    IF is_row-category = 'CONTENT_ERROR' OR ( is_row-failed = abap_true AND is_row-category <> 'LP_CACHE' ).
+      r = c_status-failed.
+    ELSEIF is_row-failed = abap_true.
+      r = c_status-warning.           " not all caches cleared: the change itself is done
+    ELSEIF is_row-action IS NOT INITIAL OR is_row-category = 'LP_CACHE'.
+      r = COND #( WHEN p_test = abap_true THEN c_status-planned ELSE c_status-done ).
+    ELSE.
+      " hints: SU24_DIFFERS and ROLE_SURPLUS can be as the user wants it, all others lack something
+      r = COND #( WHEN is_row-category = 'SU24_DIFFERS' OR is_row-category = 'ROLE_SURPLUS'
+                  THEN c_status-info ELSE c_status-warning ).
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD headline.
+    DATA lv_run     TYPE i.
+    DATA lv_error   TYPE i.
+    DATA lv_warning TYPE i.
+    LOOP AT mt_rows INTO DATA(ls_row).
+      CASE status_of( ls_row ).
+        WHEN c_status-planned OR c_status-done. lv_run += 1.
+        WHEN c_status-failed.                   lv_error += 1.
+        WHEN c_status-warning.                  lv_warning += 1.
+      ENDCASE.
+    ENDLOOP.
+    DATA(lv_verb) = COND string( WHEN p_test = abap_true THEN `planned` ELSE `executed` ).
+    r = COND #( WHEN lv_run > 0 THEN |{ lv_run } action{ COND #( WHEN lv_run > 1 THEN `s` ) } { lv_verb }|
+                WHEN lv_error + lv_warning > 0 THEN |no action { lv_verb }|
+                ELSE `nothing to do` ).
+    IF lv_error > 0.
+      r = |{ r }, { lv_error } error{ COND #( WHEN lv_error > 1 THEN `s` ) }|.
+    ENDIF.
+    IF lv_warning > 0.
+      r = |{ r }, { lv_warning } warning{ COND #( WHEN lv_warning > 1 THEN `s` ) }|.
+    ENDIF.
+    DATA(lv_run_text) = COND string(
+      WHEN p_test = abap_true AND p_uninst = abap_true THEN `Uninstall test, no changes`
+      WHEN p_test = abap_true   THEN `Test run, nothing was changed`
+      WHEN lv_error > 0         THEN COND #( WHEN p_uninst = abap_true THEN `Uninstall not complete` ELSE `Not complete` )
+      WHEN p_uninst = abap_true THEN `Uninstall done`
+      ELSE `Done` ).
+    r = |{ lv_run_text }: { r }|.
+  ENDMETHOD.
+
+
+  METHOD with_labels.
+    r = i_text.
+    CHECK r CS 'P_'.
+    LOOP AT VALUE string_table( ( |P_SRVB={ c_srvb }| ) ( |P_JOBC={ c_jobc }| ) ( |P_CAT={ c_cat }| )
+                                ( |P_FACNAC={ c_facnac }| ) ( |P_TRKORR={ c_trkorr }| ) ( |P_ROLE={ c_role }| )
+                                ( |P_RLTRK={ c_rltrk }| ) ( |P_BCAT={ c_bcat }| ) ( |P_USER={ c_user }| )
+                              ) INTO DATA(lv_field).
+      SPLIT lv_field AT `=` INTO DATA(lv_name) DATA(lv_label).
+      " the label without its remark in brackets; whole words only, an object may be called ZAP_ROLE
+      SPLIT lv_label AT ` (` INTO lv_label DATA(lv_remark) ##NEEDED.
+      r = replace( val = r pcre = |\\b{ lv_name }\\b| with = |"{ lv_label }"| occ = 0 ).
+    ENDLOOP.
   ENDMETHOD.
 
 
   METHOD list_columns.
     " one screen wide; a test run shows the planned action, a real run or an error the result.
-    " A spool has no details: it keeps every column
+    " A spool has no details: it keeps every column (ALV cuts long texts there, at about 255 characters)
     DATA(lv_result) = xsdbool( p_test = abap_false OR line_exists( mt_rows[ failed = abap_true ] ) ).
-    rt = VALUE #( ( name = 'CATEGORY' title = `Check`       width = 15 )
+    rt = VALUE #( ( name = 'STATUS'   title = `Status`      width = 12 )
+                  ( name = 'CATEGORY' title = `Check`       width = 15 )
                   ( name = 'OBJECT'   title = `Type`        width = 6 )
-                  ( name = 'OBJ_NAME' title = `Object`      width = 30 )
-                  ( name = 'INFO'     title = `Finding`     width = 60 )
+                  ( name = 'OBJ_NAME' title = `Object`      width = 28 )
+                  ( name = 'INFO'     title = `Finding`     width = 55 )
                   ( name = 'ACTION'   title = `Action`      width = 35 hidden = lv_result )
-                  ( name = 'RESULT'   title = `Result`      width = 45 hidden = xsdbool( lv_result = abap_false ) )
+                  ( name = 'RESULT'   width = 45 title = COND #( WHEN p_test = abap_true THEN `Plan or error` ELSE `Result` )
+                    hidden = xsdbool( lv_result = abap_false ) )
                   ( name = 'EXPLAIN'  title = `Explanation` width = 60 hidden = abap_true ) ).
     IF i_background = abap_true.
       LOOP AT rt ASSIGNING FIELD-SYMBOL(<ls_column>).
@@ -3953,7 +4056,14 @@ CLASS lcl_deployer IMPLEMENTATION.
     LOOP AT list_columns( abap_true ) INTO DATA(ls_column).
       ASSIGN COMPONENT ls_column-name OF STRUCTURE is_out TO FIELD-SYMBOL(<lv_text>).
       CHECK sy-subrc = 0 AND <lv_text> IS NOT INITIAL.
-      r = r && |<tr><td valign="top"><b>{ ls_column-title }</b></td><td>{ escape( val    = |{ <lv_text> }|
+      DATA(lv_text) = |{ <lv_text> }|.
+      IF ls_column-name = 'STATUS'.
+        lv_text = COND #( WHEN lv_text CS `@ ` THEN substring_after( val = lv_text sub = `@ ` ) ELSE lv_text ).
+        IF lv_text = c_status-planned.
+          lv_text = `Planned: this was a test run, nothing was changed`.
+        ENDIF.
+      ENDIF.
+      r = r && |<tr><td valign="top"><b>{ ls_column-title }</b></td><td>{ escape( val    = lv_text
                                                                                   format = cl_abap_format=>e_html_text ) }</td></tr>|.
     ENDLOOP.
     IF line_exists( is_out-celltype[ columnname = 'OBJ_NAME' ] ).
@@ -4052,6 +4162,7 @@ CLASS ltd_sap DEFINITION FINAL FOR TESTING.
     DATA mv_shown    TYPE i.
     DATA mt_column   TYPE lcl_deployer=>tt_column.
     DATA mv_html     TYPE string.
+    DATA mv_title    TYPE string.
     DATA mt_text     TYPE string_table.
     " a deployer that calls this double instead of SAP
     CLASS-METHODS deployer RETURNING VALUE(r) TYPE REF TO lcl_deployer.
@@ -5358,6 +5469,7 @@ CLASS ltd_sap IMPLEMENTATION.
   METHOD lif_gui~show_list.
     mv_shown = lines( ct_list ).
     mt_column = it_column.
+    mv_title = i_title.
   ENDMETHOD.
   METHOD lif_gui~show_details.
     mv_html = i_html.
@@ -5692,6 +5804,10 @@ CLASS ltc_steps DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
     METHODS list_shown FOR TESTING.
     METHODS list_columns_shown FOR TESTING.
     METHODS list_shows_details FOR TESTING.
+    METHODS list_status FOR TESTING.
+    METHODS list_headline FOR TESTING.
+    METHODS list_names_fields FOR TESTING.
+    METHODS assert_headline IMPORTING it_row TYPE lcl_deployer=>tt_row i_text TYPE csequence.
     METHODS list_opens_su24 FOR TESTING.
     METHODS one_finding_only FOR TESTING.
     METHODS install_and_uninstall FOR TESTING.
@@ -7228,7 +7344,7 @@ CLASS ltc_steps IMPLEMENTATION.
     p_nodisp = abap_false.
     p_cache  = abap_true.
     mo_cut->run( ).
-    cl_abap_unit_assert=>assert_equals( act = lines( mo_sap->mt_column ) exp = 7 ).
+    cl_abap_unit_assert=>assert_equals( act = lines( mo_sap->mt_column ) exp = 8 ).
     LOOP AT mo_sap->mt_column INTO DATA(ls_column).
       cl_abap_unit_assert=>assert_not_initial( act = ls_column-title msg = ls_column-name ).
       cl_abap_unit_assert=>assert_equals( act = ls_column-hidden msg = ls_column-name
@@ -7242,6 +7358,8 @@ CLASS ltc_steps IMPLEMENTATION.
     " real run: the result
     CLEAR mo_cut->mt_rows.
     p_test = abap_false.
+    cl_abap_unit_assert=>assert_equals( act = lt_column[ name = 'RESULT' ]-title exp = `Plan or error` ).
+    lt_column[ name = 'RESULT' ]-title = `Result`.
     cl_abap_unit_assert=>assert_equals( act = mo_cut->list_columns( abap_false ) exp = lt_column ).
     " background: every column, as wide as its texts
     LOOP AT mo_cut->list_columns( abap_true ) INTO ls_column.
@@ -7260,8 +7378,8 @@ CLASS ltc_steps IMPLEMENTATION.
     mo_cut->on_double_click( row = 1 ).
     cl_abap_unit_assert=>assert_equals( exp = 3
       act = count( val = mo_sap->mv_html sub = repeat( val = `x` occ = 300 ) && `&lt;b&gt;&amp;</td>` ) ).
-    LOOP AT VALUE string_table( ( `Check` ) ( `Type` ) ( `Object` ) ( `Finding` ) ( `Action` ) ( `Result` )
-                                ( `Explanation` ) ) INTO DATA(lv_title).
+    LOOP AT VALUE string_table( ( `Check` ) ( `Type` ) ( `Object` ) ( `Finding` ) ( `Action` ) ( `Status` )
+                                ( `Plan or error` ) ( `Explanation` ) ) INTO DATA(lv_title).
       cl_abap_unit_assert=>assert_char_cp( act = mo_sap->mv_html exp = |*<b>{ lv_title }</b></td><td>*| ).
     ENDLOOP.
     " a hint has no action and no result; no row: nothing happens
@@ -7272,6 +7390,65 @@ CLASS ltc_steps IMPLEMENTATION.
     mo_cut->on_double_click( row = 2 ).
     mo_cut->on_link_click( row = 2 column = 'INFO' ).
     cl_abap_unit_assert=>assert_initial( mo_sap->mv_html ).
+  ENDMETHOD.
+
+  METHOD list_status.
+    mo_cut->mt_rows = VALUE #( ( category = 'LP_APP' action = `Create` ) ( category = 'LP_APP' action = `Create` failed = abap_true )
+                               ( category = 'LP_APP_WAITING' ) ( category = 'SU24_DIFFERS' ) ( category = 'CONTENT_ERROR' )
+                               ( category = 'LP_CACHE' ) ( category = 'LP_CACHE' failed = abap_true ) ).
+    mo_cut->display( ).
+    cl_abap_unit_assert=>assert_equals( act = VALUE string_table( FOR ls_out IN mo_cut->mt_out ( |{ ls_out-status }| ) )
+      exp = VALUE string_table( ( `@0Y@ Planned` ) ( `@5C@ Error` ) ( `@AH@ Warning` ) ( `@0S@ Info` ) ( `@5C@ Error` )
+                                ( `@0Y@ Planned` ) ( `@AH@ Warning` ) ) ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_out[ 2 ]-t_color[ 1 ]-color-col exp = col_negative ).
+    mo_cut->on_double_click( 1 ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_sap->mv_html exp = `*<td>Planned: this was a test run, nothing was changed</td>*` ).
+    p_test = abap_false.
+    mo_cut->display( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_out[ 1 ]-status exp = '@5B@ Done' ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_out[ 1 ]-t_color[ 1 ]-color-col exp = col_positive ).
+    mo_cut->on_double_click( 2 ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_sap->mv_html exp = `*<td>Error</td>*` ).
+    " uninstall with nothing to do
+    CLEAR mo_cut->mt_rows.
+    p_uninst = abap_true.
+    mo_cut->display( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_out[ 1 ]-info exp = `Nothing to do: the content does not exist` ).
+  ENDMETHOD.
+
+  METHOD list_headline.
+    DATA(ls_run)  = VALUE lcl_deployer=>ty_row( category = 'LP_APP' action = `Create` ).
+    DATA(ls_fail) = VALUE lcl_deployer=>ty_row( category = 'LP_APP' action = `Create` failed = abap_true ).
+    DATA(ls_warn) = VALUE lcl_deployer=>ty_row( category = 'LP_APP_WAITING' ).
+    assert_headline( it_row = VALUE #( ) i_text = `Test run, nothing was changed: nothing to do` ).
+    assert_headline( it_row = VALUE #( ( ls_warn ) ) i_text = `Test run, nothing was changed: no action planned, 1 warning` ).
+    assert_headline( it_row = VALUE #( ( ls_run ) ( ls_run ) ( category = 'SU24_DIFFERS' ) )
+                     i_text = `Test run, nothing was changed: 2 actions planned` ).
+    p_uninst = abap_true.
+    assert_headline( it_row = VALUE #( ( ls_run ) ) i_text = `Uninstall test, no changes: 1 action planned` ).
+    p_test = abap_false.
+    assert_headline( it_row = VALUE #( ( ls_run ) ) i_text = `Uninstall done: 1 action executed` ).
+    assert_headline( it_row = VALUE #( ( ls_fail ) ) i_text = `Uninstall not complete: no action executed, 1 error` ).
+    p_uninst = abap_false.
+    assert_headline( it_row = VALUE #( ( ls_run ) ( ls_fail ) ( ls_fail ) ( ls_warn ) ( ls_warn ) )
+                     i_text = `Not complete: 1 action executed, 2 errors, 2 warnings` ).
+    assert_headline( it_row = VALUE #( ) i_text = `Done: nothing to do` ).
+  ENDMETHOD.
+
+  METHOD assert_headline.
+    mo_cut->mt_rows = it_row.
+    mo_cut->display( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_sap->mv_title exp = i_text ).
+  ENDMETHOD.
+
+  METHOD list_names_fields.
+    " the list names fields as the screen does; the rows for callers stay as they are
+    lcl_deployer=>screen_texts( ).
+    mo_cut->mt_rows = VALUE #( ( category = 'CONTENT_ERROR' obj_name = 'P_FACNAC' info = `P_ROLE, P_USER: ZAP_ROLE and P_ROLE_2` ) ).
+    mo_cut->display( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_out[ 1 ]-obj_name exp = '"Package of launchpad content"' ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_out[ 1 ]-info exp = `"Role", "User": ZAP_ROLE and P_ROLE_2` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_rows[ 1 ]-obj_name exp = 'P_FACNAC' ).
   ENDMETHOD.
 
   METHOD list_opens_su24.
