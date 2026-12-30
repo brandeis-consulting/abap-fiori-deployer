@@ -12,6 +12,8 @@
   role at once. Now it stays there until the business catalog has all apps of the technical catalog.
 - A program that starts the report with invalid JSON in `P_JSON` gets the row `CONTENT_ERROR`. Earlier versions
   returned an empty result, as if there was nothing to do.
+- The result list is narrower and every column has a title. Double-click a row to read its full texts; earlier
+  versions cut them. SU24 now opens with a double-click on the object name of a `SU24_` row.
 
 If you entered a cross-client business catalog in version 0.3.0 or earlier, check that your roles still have your app.
 If not, add the app to the business catalog in `/UI2/FLPCM_CONF`, then update the role in PFCG:
