@@ -23,8 +23,11 @@ run step 2 or step 3 for them.
    | 2 Basis | role with the catalog and the authorizations from SU24, profile | Technical catalog, Role, Customizing request |
    | 3 User | assignment of the role to one user | Role, User |
 
-3. Press F8 with **Test run only** (the default). If the row for the launchpad app is missing, check **Semantic
-   object** and **BSP application**. If the row for SU24 is missing, check **Service binding**.
+3. Press F8 with **Test run only** (the default) and check the result:
+   - `LP_APP_WAITING`: the BSP application is not in the system. Correct **BSP application**, or deploy the UI5
+     application first.
+   - No row for the launchpad app: check **Semantic object**. If it is correct, the app already exists.
+   - No row for SU24: check **Service binding**. If it is correct, there is nothing to add.
 4. Switch **Test run only** off and run step 1 alone.
 5. Run step 2 as described in [Authorizations of the role](#authorizations-of-the-role).
 6. Run step 3 and reload the launchpad (F5). The user finds the app in the App Finder and can start it.
@@ -69,7 +72,10 @@ place of the technical catalog.
 
 - **The role gets all apps of the business catalog**, not only yours.
 - **A cross-client business catalog is not changed.** Add your app to it in `/UI2/FLPCM_CONF` before step 2.
-  Otherwise the role loses the app.
+  - The row `BCAT_FOREIGN` says how many references to your apps are still missing.
+  - Until none is missing, a technical catalog that is already in the role stays there. A role without it does not
+    get your app.
+  - When you have added the app, run step 2 again. It removes the technical catalog from the role.
 - **It is not transported.** The other clients that get the role need it too: create it there with SAP's tools, or
   with step 2 of this report and an **empty field Role**.
 - Users of other roles with this business catalog can start the new app only after you update these roles in PFCG.
