@@ -316,6 +316,7 @@ ENDINTERFACE.
 " SAP's own functions behind interfaces: the unit tests put doubles in their place
 INTERFACE lif_auth DEFERRED.
 INTERFACE lif_gui DEFERRED.
+INTERFACE lif_su24 DEFERRED.
 
 
 CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
@@ -400,6 +401,7 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
   PRIVATE SECTION.
     DATA mi_auth      TYPE REF TO lif_auth.
     DATA mi_gui       TYPE REF TO lif_gui.
+    DATA mi_su24      TYPE REF TO lif_su24.
     DATA ms_content TYPE ty_content.
     DATA mt_rows    TYPE tt_row.
     DATA mv_error   TYPE string.
@@ -579,6 +581,23 @@ INTERFACE lif_gui.
 ENDINTERFACE.
 
 
+" SU24 values and their recording. Every method ends with a commit
+INTERFACE lif_su24.
+  " the complete target state of one application
+  METHODS write IMPORTING i_name TYPE usobhash-name i_type TYPE usobhash-type
+                          ir_x   TYPE REF TO cl_su2x_api=>tt_usobx_c
+                          ir_t   TYPE REF TO cl_su2x_api=>tt_usobt_c
+                EXPORTING e_rc   TYPE i
+                          et_log TYPE bapiret2_t
+                RAISING   cx_static_check cx_dynamic_check.
+  METHODS delete IMPORTING i_name TYPE usobhash-name i_type TYPE usobhash-type
+                 RETURNING VALUE(rt_log) TYPE bapiret2_t
+                 RAISING   cx_static_check cx_dynamic_check.
+  " finds or creates the task of the user in the request; no dialog
+  METHODS record IMPORTING i_susk TYPE csequence i_request TYPE trkorr RETURNING VALUE(rt_messages) TYPE cts_messages.
+ENDINTERFACE.
+
+
 CLASS lcl_auth DEFINITION FINAL.
   PUBLIC SECTION.
     INTERFACES lif_auth.
@@ -685,10 +704,50 @@ CLASS lcl_gui IMPLEMENTATION.
 ENDCLASS.
 
 
+CLASS lcl_su24 DEFINITION FINAL.
+  PUBLIC SECTION.
+    INTERFACES lif_su24.
+ENDCLASS.
+CLASS lcl_su24 IMPLEMENTATION.
+  METHOD lif_su24~write.
+    DATA(lo_api) = NEW cl_su2x_api( id_silent = abap_true id_trkorr_su24 = space ).
+    " replace: IR_X/IR_T hold the complete target state, all stored entries included. The merge mode
+    " drops an application whose check flags stay the same (only default values change)
+    lo_api->su24_set_data_buf( it_appl      = VALUE #( ( name = i_name type = i_type ) )
+                               ir_t_usobx_c = ir_x
+                               ir_t_usobt_c = ir_t
+                               id_chg_mode  = 'R' ).
+    e_rc = lo_api->su2x_write_buffer_to_db( EXPORTING id_area = 'SU24'
+                                            IMPORTING et_log  = et_log ).
+    COMMIT WORK.
+  ENDMETHOD.
+
+  METHOD lif_su24~delete.
+    rt_log = NEW cl_su2x_api( id_silent = abap_true id_trkorr_su24 = space
+                            )->su2x_delete_appl_su24( VALUE #( name = i_name type = i_type ) ).
+    COMMIT WORK.
+  ENDMETHOD.
+
+  METHOD lif_su24~record.
+    DATA(lt_objects) = VALUE tredt_objects( ( pgmid = 'R3TR' object = 'SUSK' obj_name = i_susk ) ).
+    " commits itself
+    CALL FUNCTION 'CTS_WBO_API_INSERT_OBJECTS'
+      EXPORTING
+        recording_entries = VALUE cts_recording_entries( )
+        trkorr            = i_request
+      IMPORTING
+        messages          = rt_messages
+      CHANGING
+        ct_ko200          = lt_objects.
+  ENDMETHOD.
+ENDCLASS.
+
+
 CLASS lcl_deployer IMPLEMENTATION.
   METHOD constructor.
     mi_auth      = NEW lcl_auth( ).
     mi_gui       = NEW lcl_gui( ).
+    mi_su24      = NEW lcl_su24( ).
   ENDMETHOD.
 
 
@@ -1568,18 +1627,10 @@ CLASS lcl_deployer IMPLEMENTATION.
     ENDIF.
 
     TRY.
-        DATA(lo_api) = NEW cl_su2x_api( id_silent = abap_true id_trkorr_su24 = space ).
-        DATA(lt_appl) = VALUE usobkey_t( ( name = ls_hash-name type = ls_hash-type ) ).
-        " replace: lr_x/lr_t hold the complete target state, all stored entries included. The merge mode
-        " drops an application whose check flags stay the same (only default values change)
-        lo_api->su24_set_data_buf( it_appl      = lt_appl
-                                   ir_t_usobx_c = lr_x
-                                   ir_t_usobt_c = lr_t
-                                   id_chg_mode  = 'R' ).
-        DATA lt_log TYPE bapiret2_t.
-        DATA(lv_rc) = lo_api->su2x_write_buffer_to_db( EXPORTING id_area = 'SU24'
-                                                       IMPORTING et_log  = lt_log ).
-        COMMIT WORK.
+        mi_su24->write( EXPORTING i_name = ls_hash-name i_type = ls_hash-type
+                                  ir_x   = lr_x ir_t = lr_t
+                        IMPORTING e_rc   = DATA(lv_rc)
+                                  et_log = DATA(lt_log) ).
         DATA(lv_messages) = ``.
         LOOP AT lt_log INTO DATA(ls_log) WHERE type CA 'EAX'.
           lv_messages = |{ lv_messages } { ls_log-message }|.
@@ -1651,13 +1702,11 @@ CLASS lcl_deployer IMPLEMENTATION.
       RETURN.
     ENDIF.
     TRY.
-        DATA(lo_su24) = NEW cl_su2x_api( id_silent = abap_true id_trkorr_su24 = space ).
         DATA(lv_errors) = ``.
-        LOOP AT lo_su24->su2x_delete_appl_su24( VALUE #( name = ls_key-name type = ls_key-type ) )
+        LOOP AT mi_su24->delete( i_name = ls_key-name i_type = ls_key-type )
              INTO DATA(ls_log) WHERE type CA 'EAX'.
           lv_errors = |{ lv_errors } { ls_log-message }|.
         ENDLOOP.
-        COMMIT WORK.
         r = COND #( WHEN lv_errors IS INITIAL THEN |Deleted, { lv_rec }| ELSE fail( |ERROR:{ lv_errors }| ) ).
       CATCH cx_root INTO DATA(lx_su24).
         r = fail( |ERROR: { exception_text( lx_su24 ) }| ).
@@ -1711,18 +1760,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     ENDIF.
     DATA(lv_messages) = ``.
     IF su24_in_request( i_susk ) = abap_false.
-      DATA lt_messages TYPE cts_messages.
-      DATA(lt_objects) = VALUE tredt_objects( ( pgmid = 'R3TR' object = 'SUSK' obj_name = i_susk ) ).
-      " finds or creates the task of the user in the request; no dialog, commits itself
-      CALL FUNCTION 'CTS_WBO_API_INSERT_OBJECTS'
-        EXPORTING
-          recording_entries = VALUE cts_recording_entries( )
-          trkorr            = p_trkorr
-        IMPORTING
-          messages          = lt_messages
-        CHANGING
-          ct_ko200          = lt_objects.
-      LOOP AT lt_messages INTO DATA(ls_message) WHERE severity CA 'EAX'.
+      LOOP AT mi_su24->record( i_susk = i_susk i_request = p_trkorr ) INTO DATA(ls_message) WHERE severity CA 'EAX'.
         " SAP message texts mostly end without a full stop
         lv_messages = |{ lv_messages } { ls_message-text }|.
         IF lv_messages NP '*.'.
