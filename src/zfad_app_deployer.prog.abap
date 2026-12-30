@@ -87,6 +87,8 @@ REPORT zfad_app_deployer.
 *&                P_FACNAC with stable IDs (MD5 of catalog, semantic
 *&                object, action), recorded in P_TRKORR; UI5 app index
 *&                of the BSP recalculated afterwards
+*&  LP_APP_WAITING hint: the BSP of the app is not in the system (yet),
+*&                so the app is not created (deploy it, then run again)
 *&  SU24_WAITING  hint: the application has no USOBHASH yet (activate the
 *&                service binding first)
 *&  SU24_MISSING  no SU24 values yet: written (CL_SU2X_API), recorded in
@@ -1369,7 +1371,11 @@ CLASS lcl_deployer IMPLEMENTATION.
         CONTINUE.
       ENDIF.
       IF tadir_exists( i_object = 'WAPA' i_name = ls_app-bsp ) = abap_false.
-        CONTINUE.   " BSP not installed (yet)
+        " a wrong name in the input, or the BSP comes later (also in the same installation of a caller)
+        add( i_category = 'LP_APP_WAITING' i_object = 'UIAD' i_name = lv_name i_follow = abap_true
+             i_info = |BSP application { ls_app-bsp } not found, app not created: check the name, or deploy the | &&
+                      |UI5 application and run again| ).
+        CONTINUE.
       ENDIF.
       SELECT SINGLE @abap_true FROM sui_tm_mm_cat WHERE id = @ls_app-catalog INTO @DATA(lv_cat_exists).
       IF sy-subrc <> 0 AND NOT line_exists( ms_content-catalogs[ id = ls_app-catalog ] ).
@@ -3540,6 +3546,9 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `the BSP exists; never overwrites. App and tile ID are derived from catalog, semantic ` &&
                                 `object and action (MD5): a new deployment gets the same IDs, business catalogs keep ` &&
                                 `working. Reversible: uninstall.`
+      WHEN 'LP_APP_WAITING' THEN `Hint only: the BSP application of the app is not in the system, so there is nothing the ` &&
+                                `tile could start. Either the name in the input is wrong, or the UI5 application is not ` &&
+                                `deployed yet: then deploy it, the next run creates the app.`
       WHEN 'SU24_WAITING'  THEN `Hint only: the application has no hash yet (USOBHASH) - it appears when the service ` &&
                                 `binding is activated; the next run writes the SU24 values.`
       WHEN 'SU24_MISSING'  THEN `Writes the SU24 default values of the application with SAP's SU24 API CL_SU2X_API ` &&
@@ -4818,9 +4827,16 @@ CLASS ltc_launchpad IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD app_waits_for_bsp.
+    " a hint with the name of the BSP: no action and no error, callers show it as a follow-up
     given_catalog( ).
     mo_cut->detect( ).
-    cl_abap_unit_assert=>assert_initial( categories( ) ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `LP_APP_WAITING` ).
+    DATA(ls_row) = mo_cut->mt_rows[ 1 ].
+    cl_abap_unit_assert=>assert_equals( act = ls_row-obj_name exp = 'ZObject-manage' ).
+    cl_abap_unit_assert=>assert_char_cp( act = ls_row-info exp = `*ZTEST_BSP not found*` ).
+    cl_abap_unit_assert=>assert_initial( ls_row-action ).
+    cl_abap_unit_assert=>assert_true( ls_row-follow ).
+    cl_abap_unit_assert=>assert_false( ls_row-failed ).
   ENDMETHOD.
 
   METHOD package_missing.
@@ -4839,10 +4855,11 @@ CLASS ltc_launchpad IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD broken_reference.
+    " the app is gone, and its BSP too
     given_catalog( ).
     given_reference( i_catalog = 'ZOTHER_BC' i_id = c_chip ).
     mo_cut->detect( ).
-    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `LP_BROKEN_REF` ).
+    cl_abap_unit_assert=>assert_equals( act = categories( ) exp = `LP_BROKEN_REF LP_APP_WAITING` ).
   ENDMETHOD.
 
   METHOD working_reference.
@@ -6100,7 +6117,7 @@ CLASS ltc_steps IMPLEMENTATION.
 
   METHOD every_category_explained.
     LOOP AT VALUE string_table(
-      ( `LP_CATALOG` ) ( `CAT_MISSING` ) ( `LP_APP` ) ( `LP_BROKEN_REF` ) ( `SU24_WAITING` ) ( `SU24_MISSING` )
+      ( `LP_CATALOG` ) ( `CAT_MISSING` ) ( `LP_APP` ) ( `LP_APP_WAITING` ) ( `LP_BROKEN_REF` ) ( `SU24_WAITING` ) ( `SU24_MISSING` )
       ( `SU24_UPDATE` ) ( `SU24_DIFFERS` ) ( `ROLE_UPDATE` ) ( `ROLE_OPEN` ) ( `ROLE_SURPLUS` ) ( `ROLE_STALE` )
       ( `ROLE_MISSING` ) ( `ROLE_WAITING` ) ( `ROLE_FOREIGN` ) ( `BCAT_UPDATE` ) ( `BCAT_MISSING` ) ( `BCAT_FOREIGN` )
       ( `USER_ASSIGN` ) ( `USER_WAITING` ) ( `UNINST_USER` ) ( `UNINST_ROLE` ) ( `UNINST_MENU` ) ( `UNINST_BCAT` )
