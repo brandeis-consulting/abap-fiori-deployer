@@ -617,6 +617,8 @@ ENDINTERFACE.
 
 " SAP GUI
 INTERFACE lif_gui.
+  " a background job: the list goes to the spool
+  METHODS in_background RETURNING VALUE(r) TYPE abap_bool.
   METHODS show_list IMPORTING io_deployer TYPE REF TO lcl_deployer it_column TYPE lcl_deployer=>tt_column
                               i_title     TYPE csequence
                     CHANGING  ct_list     TYPE STANDARD TABLE.
@@ -794,13 +796,17 @@ CLASS lcl_gui DEFINITION FINAL.
     METHODS build_list IMPORTING io_parent TYPE REF TO cl_gui_container OPTIONAL.
 ENDCLASS.
 CLASS lcl_gui IMPLEMENTATION.
+  METHOD lif_gui~in_background.
+    r = sy-batch.
+  ENDMETHOD.
+
   METHOD lif_gui~show_list.
     mo_deployer = io_deployer.
     mt_column   = it_column.
     mr_list     = REF #( ct_list ).
     mv_title    = i_title.
     t_list      = i_title.
-    IF sy-batch = abap_true.
+    IF lif_gui~in_background( ).
       build_list( ).
       RETURN.
     ENDIF.
@@ -3931,6 +3937,7 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD display.
+    DATA(lv_background) = mi_gui->in_background( ).
     mt_out = VALUE #( FOR ls_row IN mt_rows ( status = status_of( ls_row ) category = ls_row-category
                                               object = ls_row-object obj_name = with_labels( ls_row-obj_name )
                                               info = with_labels( ls_row-info )
@@ -3951,7 +3958,7 @@ CLASS lcl_deployer IMPLEMENTATION.
       IF <ls_out>-category CP 'SU24_*' AND <ls_out>-category <> 'SU24_WAITING'.
         APPEND VALUE #( columnname = 'OBJ_NAME' value = if_salv_c_cell_type=>hotspot ) TO <ls_out>-celltype.
       ENDIF.
-      CHECK sy-batch = abap_false.    " a spool shows no icons
+      CHECK lv_background = abap_false.    " a spool shows no icons
       <ls_out>-t_color = VALUE #( ( fname = 'STATUS'
                                     color = VALUE #( col = SWITCH #( <ls_out>-status
                                                              WHEN c_status-done    THEN col_positive
@@ -3965,7 +3972,7 @@ CLASS lcl_deployer IMPLEMENTATION.
                           WHEN c_status-warning THEN `@AH@`
                           ELSE `@0S@` ) && | { <ls_out>-status }|.
     ENDLOOP.
-    mi_gui->show_list( EXPORTING io_deployer = me it_column = list_columns( sy-batch ) i_title = headline( )
+    mi_gui->show_list( EXPORTING io_deployer = me it_column = list_columns( lv_background ) i_title = headline( )
                        CHANGING  ct_list     = mt_out ).
   ENDMETHOD.
 
@@ -4164,6 +4171,7 @@ CLASS ltd_sap DEFINITION FINAL FOR TESTING.
     DATA mv_html     TYPE string.
     DATA mv_title    TYPE string.
     DATA mt_text     TYPE string_table.
+    DATA mv_background TYPE abap_bool.
     " a deployer that calls this double instead of SAP
     CLASS-METHODS deployer RETURNING VALUE(r) TYPE REF TO lcl_deployer.
     " after the test tables are created: is every table this double writes to replaced by one?
@@ -5466,6 +5474,9 @@ CLASS ltd_sap IMPLEMENTATION.
     r = allowed( `SU24` ).
   ENDMETHOD.
 
+  METHOD lif_gui~in_background.
+    r = mv_background.
+  ENDMETHOD.
   METHOD lif_gui~show_list.
     mv_shown = lines( ct_list ).
     mt_column = it_column.
@@ -5805,6 +5816,7 @@ CLASS ltc_steps DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
     METHODS list_columns_shown FOR TESTING.
     METHODS list_shows_details FOR TESTING.
     METHODS list_status FOR TESTING.
+    METHODS list_background FOR TESTING.
     METHODS list_headline FOR TESTING.
     METHODS list_names_fields FOR TESTING.
     METHODS assert_headline IMPORTING it_row TYPE lcl_deployer=>tt_row i_text TYPE csequence.
@@ -7414,6 +7426,19 @@ CLASS ltc_steps IMPLEMENTATION.
     p_uninst = abap_true.
     mo_cut->display( ).
     cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_out[ 1 ]-info exp = `Nothing to do: the content does not exist` ).
+  ENDMETHOD.
+
+  METHOD list_background.
+    " the spool: the status as a word, no icon or colour, every column
+    mo_sap->mv_background = abap_true.
+    mo_cut->mt_rows = VALUE #( ( category = 'LP_APP' action = `Create` ) ( category = 'CONTENT_ERROR' ) ( category = 'SU24_DIFFERS' ) ).
+    mo_cut->display( ).
+    cl_abap_unit_assert=>assert_equals( act = VALUE string_table( FOR ls_out IN mo_cut->mt_out ( |{ ls_out-status }| ) )
+      exp = VALUE string_table( ( `Planned` ) ( `Error` ) ( `Info` ) ) ).
+    LOOP AT mo_cut->mt_out INTO DATA(ls_row).
+      cl_abap_unit_assert=>assert_initial( ls_row-t_color ).
+    ENDLOOP.
+    cl_abap_unit_assert=>assert_equals( act = mo_sap->mt_column exp = mo_cut->list_columns( abap_true ) ).
   ENDMETHOD.
 
   METHOD list_headline.
