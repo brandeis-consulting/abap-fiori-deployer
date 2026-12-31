@@ -2,7 +2,7 @@
 
 [BREAKING]: you have to act.
 
-## v0.4.0 – 2026-12-30
+## v0.4.0 – 2026-12-31
 
 **Fixed**
 
