@@ -60,9 +60,10 @@ REPORT zfad_app_deployer.
 *&             WDCC 02 - the app writer checks it when it deletes an app.
 *&  Basis      S_USER_AGR role P_ROLE, activity 02 (change) and 64
 *&             (generate), 01 if the role is created, 21 with P_RLTRK,
-*&             uninstall 06 (P_PART: 02, 64, 21) - PRGN_RFC_CREATE_AGR_MULTIPLE,
+*&             uninstall 06 (P_PART: 02, 64) - PRGN_RFC_CREATE_AGR_MULTIPLE,
 *&             CL_PFCG_MENU_MODIFY (CL_SPCG_TOOLS=>AUTH_CHECK_SINGLE),
-*&             PRGN_AUTO_GENERATE_PROFILE_NEW, PRGN_ACTIVITY_GROUP_DELETE.
+*&             PRGN_AUTO_GENERATE_PROFILE_NEW, PRGN_ACTIVITY_GROUP_DELETE,
+*&             PRGN_ACTIVITY_GROUP_TRANSPORT.
 *&             Business catalog P_BCAT: S_WDR_ADM activity 02 and 03, or
 *&             S_DEVELOP WDCC activity 02 and 03 - the check SAP's launchpad
 *&             tools make for client-specific changes; the page builder
@@ -586,6 +587,16 @@ CLASS lcl_deployer DEFINITION FINAL FRIENDS lif_test.
     METHODS fail IMPORTING i_text TYPE csequence RETURNING VALUE(r) TYPE string.
     " recording of role P_ROLE in P_RLTRK: planned (test run) or read back from the request
     METHODS role_rec IMPORTING i_test TYPE abap_bool RETURNING VALUE(r) TYPE string.
+    " true: P_RLTRK is filled and the client allows transports - then the role has to get into the request
+    METHODS role_recordable RETURNING VALUE(r) TYPE abap_bool.
+    " why P_RLTRK takes no role; empty: it does, or nothing is to be recorded
+    METHODS role_request_error RETURNING VALUE(r) TYPE string.
+    " request that holds role P_ROLE: P_RLTRK, else another open one; empty: none
+    METHODS role_request RETURNING VALUE(r) TYPE trkorr.
+    " records role P_ROLE in P_RLTRK unless PFCG did it already; the reason if that fails
+    METHODS record_role RETURNING VALUE(r) TYPE string.
+    " result of a role change that could not be recorded: failed, with the reason
+    METHODS unrecorded IMPORTING i_result TYPE string i_reason TYPE string RETURNING VALUE(r) TYPE string.
     METHODS rec IMPORTING i_object TYPE trobjtype i_name TYPE csequence i_default TYPE csequence OPTIONAL
                           i_test TYPE abap_bool DEFAULT abap_false RETURNING VALUE(r) TYPE string.
     " package of the object (or the one it will get) if it records no changes, else empty
@@ -693,6 +704,8 @@ INTERFACE lif_role.
   METHODS record_menu IMPORTING i_request TYPE trkorr RETURNING VALUE(rt_return) TYPE bapirettab
                       RAISING   cx_static_check cx_dynamic_check.
   METHODS save_menu RETURNING VALUE(rt_return) TYPE bapirettab.
+  " the saved role with its profile into the request, whether the client records roles by itself or not
+  METHODS record IMPORTING i_role TYPE agr_name i_request TYPE trkorr RETURNING VALUE(rt_return) TYPE bapirettab.
   " the services PFCG calculates for a catalog node now (dark, read only)
   METHODS calculate_services IMPORTING i_url TYPE agr_url
                              EXPORTING e_rc TYPE i et_service TYPE usobhash_t et_return TYPE bapirettab.
@@ -1176,9 +1189,35 @@ CLASS lcl_role IMPLEMENTATION.
 
   METHOD lif_role~record_menu.
     DATA(lv_request) = i_request.
-    mo_menu->role_add_to_request( EXPORTING iv_no_dialog = abap_true
-                                  IMPORTING et_return    = rt_return
-                                  CHANGING  cv_request   = lv_request ).
+    TRY.
+        mo_menu->role_add_to_request( EXPORTING iv_no_dialog = abap_true
+                                      IMPORTING et_return    = rt_return
+                                      CHANGING  cv_request   = lv_request ).
+      CATCH cx_pfcg_role_scc4 ##NO_HANDLER.
+        " the client setting does not apply to roles (PRGN_CUST, CLIENT_SET_FOR_ROLES): RECORD does it
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD lif_role~record.
+    " records into the request also where the client setting does not apply to roles, unlike the functions
+    " that change the role
+    DATA(lv_request) = i_request.
+    CALL FUNCTION 'PRGN_ACTIVITY_GROUP_TRANSPORT'
+      EXPORTING
+        activity_group = i_role
+        with_profiles  = abap_true
+        no_dialog      = abap_true
+      IMPORTING
+        return         = rt_return
+      CHANGING
+        request        = lv_request
+      EXCEPTIONS
+        OTHERS         = 1.
+    IF sy-subrc <> 0 AND NOT line_exists( rt_return[ type = 'E' ] ).
+      MESSAGE ID sy-msgid TYPE 'E' NUMBER sy-msgno WITH sy-msgv1 sy-msgv2 sy-msgv3 sy-msgv4 INTO DATA(lv_text).
+      APPEND VALUE #( type = 'E' message = lv_text ) TO rt_return.
+    ENDIF.
+    COMMIT WORK.
   ENDMETHOD.
 
   METHOD lif_role~save_menu.
@@ -1385,9 +1424,9 @@ CLASS lcl_deployer IMPLEMENTATION.
           IF lv_exists = abap_false AND p_newrol = abap_true AND p_uninst = abap_false.
             INSERT '01' INTO lt_acts INDEX 1.
           ENDIF.
-          IF p_rltrk IS NOT INITIAL.
-            APPEND '21' TO lt_acts.
-          ENDIF.
+        ENDIF.
+        IF p_rltrk IS NOT INITIAL.
+          APPEND '21' TO lt_acts.
         ENDIF.
         LOOP AT lt_acts INTO DATA(lv_role_act).
           IF mi_auth->role( i_role = p_role i_activity = lv_role_act ) = abap_false.
@@ -3062,6 +3101,11 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD create_role.
+    DATA(lv_no_request) = role_request_error( ).
+    IF lv_no_request IS NOT INITIAL.
+      r = fail( |ERROR: role { p_role } not changed - { lv_no_request }| ).
+      RETURN.
+    ENDIF.
     DATA(lt_missing) = role_missing_catalogs( ).
     DATA(lv_record) = role_rec( abap_true ).
     DATA(lt_dupes) = duplicate_nodes( ).
@@ -3191,6 +3235,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     DATA(lt_dropped) = standard_values( ).
     generate_role( IMPORTING e_rc = DATA(lv_generate_rc) et_return = DATA(lt_generate) ).
     APPEND LINES OF lt_generate TO lt_return.
+    DATA(lv_unrecorded) = record_role( ).
     " what the merge really dropped: standard values the role does not hold any more
     LOOP AT standard_values( ) INTO DATA(lv_kept).
       DELETE lt_dropped WHERE table_line = lv_kept.
@@ -3234,6 +3279,9 @@ CLASS lcl_deployer IMPLEMENTATION.
                      |{ concat_lines_of( table = lt_still_lacks sep = `, ` ) }; technical catalog node(s) next to | &&
                      |{ p_bcat }: { lines( lt_still_dupes ) }; profile: { lv_profile }; | &&
                      |generation rc { lv_generate_rc }){ return_errors( lt_return ) }| ) ) && lv_index.
+    IF lv_unrecorded IS NOT INITIAL.
+      r = unrecorded( i_result = r i_reason = lv_unrecorded ).
+    ENDIF.
   ENDMETHOD.
 
 
@@ -3251,6 +3299,11 @@ CLASS lcl_deployer IMPLEMENTATION.
     " inactive), the role stays. A part: the node of P_BCAT is calculated again, so the services of the
     " apps whose references UNINST_BCAT removed leave the role as well
     DATA(lt_calculate) = COND string_table( WHEN p_part = abap_true THEN bcat_nodes( ) ).
+    DATA(lv_no_request) = role_request_error( ).
+    IF lv_no_request IS NOT INITIAL.
+      r = fail( |ERROR: role { p_role } not changed - { lv_no_request }| ).
+      RETURN.
+    ENDIF.
     DATA(lv_record) = role_rec( abap_true ).
     DATA(lt_nodes) = menu_nodes( content_catalogs( abap_true ) ).
     DATA(lt_job_nodes) = job_nodes( ).
@@ -3286,6 +3339,7 @@ CLASS lcl_deployer IMPLEMENTATION.
     APPEND LINES OF mi_role->save_menu( ) TO lt_return.
     generate_role( IMPORTING e_rc = DATA(lv_generate_rc) et_return = DATA(lt_generate) ).
     APPEND LINES OF lt_generate TO lt_return.
+    DATA(lv_unrecorded) = record_role( ).
     " services the business catalog no longer has must not stay in the role
     DATA(lv_differs) = COND string( WHEN lt_calculate IS NOT INITIAL THEN menu_differs( ) ).
     IF lv_differs CP '(services*' AND lv_differs NP '*gone: 0)'.
@@ -3298,14 +3352,28 @@ CLASS lcl_deployer IMPLEMENTATION.
                        |(generation rc { lv_generate_rc }){ role_rec( abap_false ) }| &&
                        COND string( WHEN open_fields( ) IS NOT INITIAL THEN |; open field(s) - { profile_state( ) }| )
                 ELSE fail( |ERROR: catalog node(s) or job catalog(s) still in the menu of { p_role }{ return_errors( lt_return ) }| ) ).
+    IF lv_unrecorded IS NOT INITIAL.
+      r = unrecorded( i_result = r i_reason = lv_unrecorded ).
+    ENDIF.
   ENDMETHOD.
 
 
   METHOD delete_role.
     " only a role this report created (detect_uninstall_basis); with its assignments and profile
+    DATA(lv_no_request) = role_request_error( ).
+    IF lv_no_request IS NOT INITIAL.
+      r = fail( |ERROR: role { p_role } not changed - { lv_no_request }| ).
+      RETURN.
+    ENDIF.
     DATA(lv_record) = role_rec( abap_true ).
     IF i_test = abap_true.
       r = |Delete role { p_role } incl. user assignments and profile (PFCG API){ lv_record }|.
+      RETURN.
+    ENDIF.
+    " first into the request: a role that is gone cannot be recorded any more
+    DATA(lv_unrecorded) = record_role( ).
+    IF lv_unrecorded IS NOT INITIAL.
+      r = fail( |ERROR: role { p_role } not deleted - { lv_unrecorded }| ).
       RETURN.
     ENDIF.
     mi_role->delete( EXPORTING i_role = p_role i_request = p_rltrk IMPORTING e_rc = DATA(lv_rc) e_error = DATA(lv_error) ).
@@ -3623,27 +3691,85 @@ CLASS lcl_deployer IMPLEMENTATION.
 
 
   METHOD role_rec.
-    " roles are client customizing: PFCG records them in P_RLTRK without an error message even when
-    " nothing is recorded (e.g. a client without transports) - so after the change the request is read
+    " roles are client customizing. After the change the request is read: PFCG reports no error when it
+    " records nothing
     IF p_rltrk IS INITIAL.
       r = `, not recorded (no request)`.
       RETURN.
     ENDIF.
     SELECT SINGLE cccoractiv FROM t000 WHERE mandt = @sy-mandt INTO @DATA(lv_cccoractiv).
     IF i_test = abap_true.
-      r = COND #( WHEN lv_cccoractiv = '2' OR lv_cccoractiv = '3'
+      r = COND #( WHEN role_recordable( ) = abap_false
                   THEN |, not recorded (client { sy-mandt } allows no transports, T000 setting { lv_cccoractiv })|
                   ELSE |, record in { p_rltrk }| ).
       RETURN.
     ENDIF.
-    DATA(lv_role) = CONV trobj_name( p_role ).
-    SELECT SINGLE @abap_true FROM e071 AS o INNER JOIN e070 AS h ON h~trkorr = o~trkorr
-      WHERE ( h~trkorr = @p_rltrk OR h~strkorr = @p_rltrk )
-        AND o~pgmid = 'R3TR' AND o~object = 'ACGR' AND o~obj_name = @lv_role
-      INTO @DATA(lv_recorded).
-    r = COND #( WHEN lv_recorded = abap_true THEN |, recorded in { p_rltrk }|
+    DATA(lv_request) = role_request( ).
+    r = COND #( WHEN lv_request = p_rltrk THEN |, recorded in { p_rltrk }|
+                WHEN lv_request IS NOT INITIAL
+                THEN |, recorded in { lv_request }, which holds the role already, not in { p_rltrk }|
                 ELSE |, not recorded: { p_rltrk } holds no entry for role { p_role } | &&
                      |(client { sy-mandt }, T000 recording setting '{ lv_cccoractiv }')| ).
+  ENDMETHOD.
+
+
+  METHOD role_recordable.
+    CHECK p_rltrk IS NOT INITIAL.
+    SELECT SINGLE cccoractiv FROM t000 WHERE mandt = @sy-mandt INTO @DATA(lv_cccoractiv).
+    r = xsdbool( lv_cccoractiv <> '2' AND lv_cccoractiv <> '3' ).
+  ENDMETHOD.
+
+
+  METHOD role_request_error.
+    CHECK role_recordable( ) = abap_true.
+    SELECT SINGLE trfunction, trstatus FROM e070 WHERE trkorr = @p_rltrk INTO @DATA(ls_request).
+    IF sy-subrc <> 0 OR ls_request-trfunction NA 'QW' OR ls_request-trstatus NA 'DL'.
+      r = |{ p_rltrk } is no open customizing request|.
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD role_request.
+    DATA(lv_role) = CONV trobj_name( p_role ).
+    " P_RLTRK may be a task: the entry may stand in any task of its request
+    SELECT SINGLE strkorr FROM e070 WHERE trkorr = @p_rltrk INTO @DATA(lv_parent).
+    DATA(lv_main) = COND trkorr( WHEN lv_parent IS NOT INITIAL THEN lv_parent ELSE p_rltrk ).
+    SELECT SINGLE @abap_true FROM e071 AS o INNER JOIN e070 AS h ON h~trkorr = o~trkorr
+      WHERE ( h~trkorr = @lv_main OR h~strkorr = @lv_main )
+        AND o~pgmid = 'R3TR' AND o~object = 'ACGR' AND o~obj_name = @lv_role
+      INTO @DATA(lv_recorded).
+    IF lv_recorded = abap_true.
+      r = p_rltrk.
+      RETURN.
+    ENDIF.
+    " a client that records roles by itself keeps a role in the open request that holds it
+    CHECK role_recordable( ) = abap_true.
+    SELECT h~trkorr, h~strkorr FROM e071 AS o INNER JOIN e070 AS h ON h~trkorr = o~trkorr
+      WHERE h~trstatus IN ( 'D', 'L' ) AND h~trfunction IN ( 'Q', 'W' )
+        AND o~pgmid = 'R3TR' AND o~object = 'ACGR' AND o~obj_name = @lv_role
+      ORDER BY h~trkorr
+      INTO @DATA(ls_other) UP TO 1 ROWS.
+      r = COND #( WHEN ls_other-strkorr IS NOT INITIAL THEN ls_other-strkorr ELSE ls_other-trkorr ).
+    ENDSELECT.
+  ENDMETHOD.
+
+
+  METHOD record_role.
+    " the functions that change the role record it only if the client setting applies to roles
+    " (PRGN_CUST, CLIENT_SET_FOR_ROLES = YES); without that entry they ignore the request
+    CHECK role_recordable( ) = abap_true AND role_request( ) <> p_rltrk.
+    DATA(lv_errors) = return_errors( mi_role->record( i_role = p_role i_request = p_rltrk ) ).
+    DATA(lv_request) = role_request( ).
+    IF lv_request IS INITIAL OR ( lv_request <> p_rltrk AND lv_errors IS NOT INITIAL ).
+      r = |not recorded in { p_rltrk }{ lv_errors }|.
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD unrecorded.
+    r = fail( COND #( WHEN mv_failed = abap_true THEN |{ i_result }; role { i_reason }|
+                      ELSE |ERROR: role { p_role } changed, but { i_reason } - record it in PFCG (Transport role); | &&
+                           i_result ) ).
   ENDMETHOD.
 
 
@@ -3745,7 +3871,8 @@ CLASS lcl_deployer IMPLEMENTATION.
                                 `SU24 object or field value of an application in the menu that the role does not cover ` &&
                                 `yet (e.g. a value added by an upgrade to an object the role already holds) - checked ` &&
                                 `again afterwards; profile generated if no field is open - PFCG APIs (PRGN_*, CL_PFCG_MENU_MODIFY). Recorded in the customizing ` &&
-                                `request P_RLTRK if given (roles have no package). Long-term: users of the role can ` &&
+                                `request P_RLTRK if given (PRGN_ACTIVITY_GROUP_TRANSPORT; ` &&
+                                `roles have no package). Long-term: users of the role can ` &&
                                 `start the apps and jobs. Reversible: uninstall step Basis (or PFCG).`
       WHEN 'ROLE_OPEN'     THEN `Hint only: the role has fields without a value (SU24 has no default value, e.g. ` &&
                                 `which processes a monitoring app shows). Nothing is filled with * - maintain them ` &&
@@ -3793,7 +3920,7 @@ CLASS lcl_deployer IMPLEMENTATION.
       WHEN 'UNINST_USER'   THEN `Removes the assignment of P_ROLE to P_USER (PRGN_USER_ASSIGNMENT_CHANGE), user ` &&
                                 `comparison; launchpad caches: LP_CACHE at the end of the run. Reversible: step User.`
       WHEN 'UNINST_ROLE'   THEN `Deletes the role P_ROLE incl. its user assignments and profile ` &&
-                                `(PRGN_ACTIVITY_GROUP_DELETE), recorded in P_RLTRK if given - only a role this report ` &&
+                                `(PRGN_ACTIVITY_GROUP_DELETE), before that recorded in P_RLTRK if given - only a role this report ` &&
                                 `created. Reversible: step Basis creates it again.`
       WHEN 'UNINST_MENU'   THEN `Role of other origin: removes the node(s) of the technical catalog(s), of P_BCAT and ` &&
                                 `of the job catalogs of the input from the menu ` &&
@@ -4159,6 +4286,8 @@ CLASS ltd_sap DEFINITION FINAL FOR TESTING.
     DATA mt_denied   TYPE string_table.
     DATA mt_idle     TYPE string_table.
     DATA mv_raises   TYPE string.
+    " request PFCG takes for the role instead of P_RLTRK
+    DATA mv_other    TYPE trkorr.
     DATA mv_rc       TYPE i.
     DATA mt_return   TYPE bapirettab.
     DATA mt_messages TYPE cts_messages.
@@ -5614,6 +5743,13 @@ CLASS ltd_sap IMPLEMENTATION.
   METHOD lif_role~save_menu.
     call( `save_menu` ).
   ENDMETHOD.
+  METHOD lif_role~record.
+    rt_return = mt_return.
+    CHECK call( i_name = `record_role` i_with = i_request ) = abap_true.
+    DATA(lv_request) = COND trkorr( WHEN mv_other IS NOT INITIAL THEN mv_other ELSE i_request ).
+    MODIFY e070 FROM @( VALUE #( trkorr = lv_request trfunction = 'W' trstatus = 'D' ) ).
+    MODIFY e071 FROM @( VALUE #( trkorr = lv_request as4pos = 1 pgmid = 'R3TR' object = 'ACGR' obj_name = i_role ) ).
+  ENDMETHOD.
   METHOD lif_role~calculate_services.
     e_rc = mv_rc.
     et_service = mt_service.
@@ -5673,6 +5809,7 @@ CLASS ltc_steps DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
     METHODS given_profile.
     METHODS given_active_value IMPORTING i_low TYPE csequence.
     METHODS given_client IMPORTING i_recording TYPE csequence.
+    METHODS given_role_request IMPORTING i_function TYPE trfunction DEFAULT 'W' i_status TYPE trstatus DEFAULT 'D'.
     METHODS given_package IMPORTING i_korrflag TYPE csequence.
     METHODS categories RETURNING VALUE(r) TYPE string.
     METHODS test_run_of IMPORTING i_category TYPE csequence i_object TYPE csequence DEFAULT ''
@@ -5708,6 +5845,9 @@ CLASS ltc_steps DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
     METHODS recording_not_in_this_client FOR TESTING.
     METHODS recording_in_request FOR TESTING.
     METHODS recording_missed FOR TESTING.
+    METHODS recording_in_other_request FOR TESTING.
+    METHODS recording_by_task FOR TESTING.
+    METHODS recording_wrong_request FOR TESTING.
     METHODS uninstall_finds_all FOR TESTING.
     METHODS uninstall_nothing_there FOR TESTING.
     METHODS uninstall_other_origin FOR TESTING.
@@ -5788,7 +5928,13 @@ CLASS ltc_steps DEFINITION FINAL FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
     METHODS role_without_business_catalog FOR TESTING.
     METHODS role_with_open_field FOR TESTING.
     METHODS role_profile_not_generated FOR TESTING.
+    METHODS role_recorded_without_switch FOR TESTING.
+    METHODS role_not_recorded FOR TESTING.
+    METHODS role_client_without_transports FOR TESTING.
+    METHODS menu_recorded_without_switch FOR TESTING.
     METHODS role_deleted FOR TESTING.
+    METHODS role_deleted_recorded FOR TESTING.
+    METHODS role_kept_if_not_recorded FOR TESTING.
     METHODS role_not_deleted FOR TESTING.
     METHODS menu_cleaned FOR TESTING.
     METHODS menu_not_cleaned FOR TESTING.
@@ -5979,6 +6125,13 @@ CLASS ltc_steps IMPLEMENTATION.
     DATA lt_12 TYPE STANDARD TABLE OF ust12 WITH EMPTY KEY.
     lt_12 = VALUE #( ( mandt = sy-mandt objct = 'Z_OBJ' auth = 'T-TEST0100' aktps = 'A' field = 'ACTVT' von = i_low ) ).
     go_sql->insert_test_data( lt_12 ).
+  ENDMETHOD.
+
+  METHOD given_role_request.
+    DATA lt_request TYPE STANDARD TABLE OF e070 WITH EMPTY KEY.
+    p_rltrk = 'TSTK900003'.
+    lt_request = VALUE #( ( trkorr = p_rltrk trfunction = i_function trstatus = i_status ) ).
+    go_sql->insert_test_data( lt_request ).
   ENDMETHOD.
 
   METHOD given_client.
@@ -6323,6 +6476,46 @@ CLASS ltc_steps IMPLEMENTATION.
     given_client( '1' ).
     cl_abap_unit_assert=>assert_char_cp( act = mo_cut->role_rec( abap_false )
                                          exp = `, not recorded: TSTK900003 holds no entry*` ).
+  ENDMETHOD.
+
+  METHOD recording_in_other_request.
+    " a client that records roles by itself keeps the role in the request that holds it: recorded, no error
+    given_role_request( ).
+    given_client( '1' ).
+    mo_sap->mv_other = 'TSTK900009'.
+    cl_abap_unit_assert=>assert_initial( mo_cut->record_role( ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->role_rec( abap_false )
+                                         exp = `, recorded in TSTK900009*not in TSTK900003` ).
+    " with an error it is one: P_RLTRK was asked for
+    given_error( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->record_role( ) exp = `not recorded in TSTK900003 / Locked` ).
+  ENDMETHOD.
+
+  METHOD recording_by_task.
+    " P_RLTRK is a task, the entry stands in another task of the same request
+    DATA lt_e070 TYPE STANDARD TABLE OF e070 WITH EMPTY KEY.
+    DATA lt_e071 TYPE STANDARD TABLE OF e071 WITH EMPTY KEY.
+    p_rltrk = 'TSTK900004'.
+    given_client( '1' ).
+    lt_e070 = VALUE #( trfunction = 'Q' trstatus = 'D' strkorr = 'TSTK900003' ( trkorr = 'TSTK900004' ) ( trkorr = 'TSTK900005' ) ).
+    lt_e071 = VALUE #( ( trkorr = 'TSTK900005' as4pos = 1 pgmid = 'R3TR' object = 'ACGR' obj_name = p_role ) ).
+    go_sql->insert_test_data( lt_e070 ).
+    go_sql->insert_test_data( lt_e071 ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->role_request_error( ) ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->role_rec( abap_false ) exp = `, recorded in TSTK900004` ).
+  ENDMETHOD.
+
+  METHOD recording_wrong_request.
+    " a workbench request: nothing is changed, and the test run says so already
+    given_role_request( i_function = 'K' ).
+    given_client( '1' ).
+    given_role( ).
+    DATA(lv_exp) = `ERROR: role ZTEST_ROLE not * TSTK900003 is no open customizing request`.
+    cl_abap_unit_assert=>assert_char_cp( act = mo_cut->create_role( abap_true ) exp = lv_exp ).
+    cl_abap_unit_assert=>assert_char_cp( act = real_run_of( i_category = 'ROLE_UPDATE' i_failed = abap_true ) exp = lv_exp ).
+    cl_abap_unit_assert=>assert_char_cp( act = real_run_of( i_category = 'UNINST_MENU' i_failed = abap_true ) exp = lv_exp ).
+    cl_abap_unit_assert=>assert_char_cp( act = real_run_of( i_category = 'UNINST_ROLE' i_failed = abap_true ) exp = lv_exp ).
+    cl_abap_unit_assert=>assert_initial( mo_sap->mt_calls ).
   ENDMETHOD.
 
   METHOD uninstall_finds_all.
@@ -6888,7 +7081,7 @@ CLASS ltc_steps IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD role_created_for_job.
-    p_rltrk = 'TSTK900003'.
+    given_role_request( ).
     p_rolds = 'My role'.
     input_job( VALUE #( ( `03` ) ) ).
     given_job( ).
@@ -6924,16 +7117,17 @@ CLASS ltc_steps IMPLEMENTATION.
 
   METHOD role_incomplete.
     " SAP took neither the catalog nor the recording
-    p_rltrk = 'TSTK900003'.
+    given_role_request( ).
     input_catalog( ).
     given_catalog( ).
     given_bsp( ).
     given_role( ).
     given_error( ).
-    mo_sap->mt_idle   = VALUE #( ( `add_catalog` ) ( `app_index` ) ).
+    mo_sap->mt_idle   = VALUE #( ( `add_catalog` ) ( `app_index` ) ( `record_role` ) ).
     mo_sap->mv_raises = `record_menu`.
     cl_abap_unit_assert=>assert_char_cp( act = real_run_of( i_category = 'ROLE_UPDATE' i_failed = abap_true )
-      exp = `ERROR: role ZTEST_ROLE incomplete (catalogs missing: ZTEST_TC;*/ Locked*ERROR: UI5 app index*` ).
+      exp = `ERROR: role ZTEST_ROLE incomplete (catalogs missing: ZTEST_TC;*/ Locked*ERROR: UI5 app index*` &&
+            `; role not recorded in TSTK900003 / Locked` ).
   ENDMETHOD.
 
   METHOD role_calculated_again.
@@ -7017,6 +7211,71 @@ CLASS ltc_steps IMPLEMENTATION.
     cl_abap_unit_assert=>assert_char_cp( act = real_run_of( 'ROLE_UPDATE' ) exp = `*, profile not generated / Locked*` ).
   ENDMETHOD.
 
+  METHOD role_recorded_without_switch.
+    " the client setting does not apply to roles: PFCG ignores the request, the deployer records (#311)
+    given_role_request( ).
+    given_client( '1' ).
+    input_job( VALUE #( ( `03` ) ) ).
+    given_job( ).
+    mo_sap->mt_idle = VALUE #( ( `record_menu` ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = real_run_of( 'ROLE_UPDATE' ) exp = `Role ZTEST_ROLE: *, recorded in TSTK900003*` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_sap->mt_calls[ lines( mo_sap->mt_calls ) ] exp = `record_role TSTK900003` ).
+  ENDMETHOD.
+
+  METHOD role_not_recorded.
+    " the role is complete, but a request was asked for: failed, with the reason
+    given_role_request( ).
+    given_client( '1' ).
+    input_job( VALUE #( ( `03` ) ) ).
+    given_job( ).
+    given_error( ).
+    mo_sap->mt_idle = VALUE #( ( `record_menu` ) ( `record_role` ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = real_run_of( i_category = 'ROLE_UPDATE' i_failed = abap_true )
+      exp = `ERROR: role ZTEST_ROLE changed, but not recorded in TSTK900003 / Locked - *; Role ZTEST_ROLE: *` ).
+  ENDMETHOD.
+
+  METHOD role_client_without_transports.
+    " no error: the client allows no transports, the row says "not recorded"; the request does not matter
+    given_role_request( i_status = 'R' ).
+    given_client( '3' ).
+    input_job( VALUE #( ( `03` ) ) ).
+    given_job( ).
+    mo_sap->mt_idle = VALUE #( ( `record_menu` ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = real_run_of( 'ROLE_UPDATE' ) exp = `Role ZTEST_ROLE: *, not recorded: TSTK900003 holds no entry*` ).
+    cl_abap_unit_assert=>assert_false( mo_sap->called( `record_role*` ) ).
+  ENDMETHOD.
+
+  METHOD menu_recorded_without_switch.
+    given_role_request( ).
+    given_client( '1' ).
+    input_catalog( ).
+    given_role( i_mark = 'Mine' ).
+    given_catalog_in_menu( ).
+    mo_sap->mt_idle = VALUE #( ( `record_menu` ) ).
+    cl_abap_unit_assert=>assert_char_cp( act = real_run_of( 'UNINST_MENU' ) exp = `Catalog node(s)*removed*, recorded in TSTK900003*` ).
+  ENDMETHOD.
+
+  METHOD role_deleted_recorded.
+    " recorded first: a role that is gone cannot be recorded any more
+    given_role_request( ).
+    given_client( '1' ).
+    given_role( ).
+    cl_abap_unit_assert=>assert_equals( act = real_run_of( 'UNINST_ROLE' ) exp = `Role ZTEST_ROLE deleted, recorded in TSTK900003` ).
+    cl_abap_unit_assert=>assert_equals( act = mo_sap->mt_calls exp = VALUE string_table(
+      ( `record_role TSTK900003` ) ( `delete_role` ) ) ).
+  ENDMETHOD.
+
+  METHOD role_kept_if_not_recorded.
+    given_role_request( ).
+    given_client( '1' ).
+    given_role( ).
+    given_error( ).
+    mo_sap->mt_idle = VALUE #( ( `record_role` ) ).
+    cl_abap_unit_assert=>assert_equals( act = real_run_of( i_category = 'UNINST_ROLE' i_failed = abap_true )
+                                        exp = `ERROR: role ZTEST_ROLE not deleted - not recorded in TSTK900003 / Locked` ).
+    cl_abap_unit_assert=>assert_false( mo_sap->called( `delete_role` ) ).
+  ENDMETHOD.
+
   METHOD role_deleted.
     given_role( ).
     cl_abap_unit_assert=>assert_char_cp( act = real_run_of( 'UNINST_ROLE' ) exp = `Role ZTEST_ROLE deleted*` ).
@@ -7031,7 +7290,7 @@ CLASS ltc_steps IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD menu_cleaned.
-    p_rltrk = 'TSTK900003'.
+    given_role_request( ).
     input_catalog( ).
     input_job( ).
     given_job( ).
@@ -7046,7 +7305,7 @@ CLASS ltc_steps IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD menu_not_cleaned.
-    p_rltrk = 'TSTK900003'.
+    given_role_request( ).
     input_catalog( ).
     given_role( i_mark = 'Mine' ).
     given_catalog_in_menu( ).
@@ -7223,14 +7482,14 @@ CLASS ltc_steps IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = mo_cut->missing_auth( lcl_deployer=>c_bas )
       exp = `S_WDR_ADM activity 02 and 03 (or S_DEVELOP WDCC activity 02 and 03) for business catalog ZTEST_BC, ` &&
             `S_USER_AGR ZTEST_ROLE activity 01, S_USER_AGR ZTEST_ROLE activity 21` ).
-    " an existing role needs no activity 01, the uninstall only 06
+    " an existing role needs no activity 01, the uninstall 06 instead of 02 and 64
     CLEAR p_bcat.
     given_role( ).
     cl_abap_unit_assert=>assert_equals( act = mo_cut->missing_auth( lcl_deployer=>c_bas )
                                         exp = `S_USER_AGR ZTEST_ROLE activity 21` ).
     p_uninst = abap_true.
     cl_abap_unit_assert=>assert_equals( act = mo_cut->missing_auth( lcl_deployer=>c_bas )
-                                        exp = `S_USER_AGR ZTEST_ROLE activity 06` ).
+                                        exp = `S_USER_AGR ZTEST_ROLE activity 06, S_USER_AGR ZTEST_ROLE activity 21` ).
   ENDMETHOD.
 
   METHOD authorizations_user.
